@@ -38,3 +38,6 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 | `fused_qk_norm_rope` | L4 | bf16 | `4 × 512, 32q/8k × 128` | **0.220 ms (11.1x)** | 190.5 GB/s (63.5%) | **1.011 ms (8.2x)** | Decode 13.3x (6.1 µs); bf16 dqw needs ULP-aware tol |
 | `gated_delta_net` | L4 | bf16 | `4 × 8 × 512 × 64` | **0.605 ms (269.2x)** | — | **2.406 ms (361.8x)** | SRAM-resident state `S` + init/final state; zero-bug |
 | `fused_gated_attn_norm` | L4 | bf16 | `4 × 512 × 4096` | **0.225 ms (8.9x)** | **223.5 GB/s (74.5%)** | **0.658 ms (10.5x)** | Zero-bug first run; hit 74.5% L4 peak immediately |
+| `fused_softcap_attention` | L4 | bf16 | `2 × 16 × 2048 × 128` | **1.084 ms (36.0x)** | 31.7 TFLOP/s | **5.398 ms (17.5x)** | Compile 43.7x (`0.893 ms`); Gemma-4 softcap |
+| `fused_block_sparse_attention` | L4 | bf16 | `2 × 16 × 4096 × 64` | **0.349 ms (298.1x)** | — | **6.535 ms (39.1x)** | Compile 304.4x; 87.5% sparse DSA/QSA |
+| `fused_chunked_gated_delta_net` | L4 | bf16 | `4 × 8 × 2048 × 64` | **0.533 ms (1295.4x)** | — | — | WY Tensor-Core chunks; 4.2x faster than recurrent |
