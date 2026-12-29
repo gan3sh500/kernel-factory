@@ -1,0 +1,10 @@
+[general]
+name = "fused-clamped-swiglu"
+version = 1
+backends = ["cuda"]
+
+[general.hub]
+repo-id = "thinkpadganesh/fused-clamped-swiglu"
+
+[torch]
+src = ["torch-ext/fused_clamped_swiglu"]

@@ -1,0 +1,10 @@
+[general]
+name = "fused-mla-qk-rope"
+version = 1
+backends = ["cuda"]
+
+[general.hub]
+repo-id = "thinkpadganesh/fused-mla-qk-rope"
+
+[torch]
+src = ["torch-ext/fused_mla_qk_rope"]

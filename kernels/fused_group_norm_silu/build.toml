@@ -1,0 +1,10 @@
+[general]
+name = "fused-group-norm-silu"
+version = 1
+backends = ["cuda"]
+
+[general.hub]
+repo-id = "thinkpadganesh/fused-group-norm-silu"
+
+[torch]
+src = ["torch-ext/fused_group_norm_silu"]
