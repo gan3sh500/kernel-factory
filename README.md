@@ -18,9 +18,9 @@ All kernels are verified across **Inference**, **Training (fwd+bwd)**, and **`to
 | :--- | :--- | ---: | ---: | ---: | ---: |
 | `fused_chunked_gated_delta_net` | Prefill `4 × 8 × 2048 × 64` (Qwen3.5 / Qwen4, **1.29x faster than FLA**) | 689.77 ms | **0.318 ms (2166x)** | **0.318 ms (2166x)** | — |
 | `fused_chunked_gated_delta_net` | Prefill `4 × 8 × 512 × 64` (Qwen3.5 / Qwen4, **1.06x faster than FLA**) | 170.39 ms | **0.108 ms (1585x)** | **0.108 ms (1585x)** | — |
-| `fused_block_sparse_attention` | `2 × 16 × 4096 × 64`, 87.5% sparse (DeepSeek-V3.2 / Qwen4) | 104.10 ms | **0.349 ms (298.1x)** | **0.342 ms (304.4x)** | **6.535 ms (39.1x)** |
-| `fused_block_sparse_attention` | `2 × 16 × 2048 × 64`, 75% sparse (DeepSeek-V3.2 / Qwen4) | 26.65 ms | **0.186 ms (143.0x)** | **0.183 ms (145.4x)** | **2.744 ms (23.7x)** |
-| `fused_softcap_attention` | `2 × 16 × 2048 × 128`, cap=50 (Gemma-4, 31.7 TFLOP/s) | 39.04 ms | **1.084 ms (36.0x)** | **0.893 ms (43.7x)** | **5.398 ms (17.5x)** |
+| `fused_block_sparse_attention` | `2 × 16 × 4096 × 64`, 87.5% sparse (DeepSeek-V3.2 / Qwen4) | 104.20 ms | **0.348 ms (299.3x)** | **0.341 ms (305.6x)** | **6.433 ms (39.8x)** |
+| `fused_block_sparse_attention` | `2 × 16 × 2048 × 64`, 75% sparse (DeepSeek-V3.2 / Qwen4) | 26.64 ms | **0.187 ms (142.1x)** | **0.185 ms (143.7x)** | **2.723 ms (23.9x)** |
+| `fused_softcap_attention` | `2 × 16 × 2048 × 128`, cap=50 (Gemma-4, 34.5 TFLOP/s) | 38.99 ms | **0.995 ms (39.2x)** | **0.881 ms (44.3x)** | **5.002 ms (18.9x)** |
 | `gated_delta_net` | Recurrent `4 × 8 × 512 × 64` (Qwen3.5 / Qwen4) | 162.94 ms | **0.605 ms (269.2x)** | **0.604 ms (269.7x)** | **2.406 ms (361.8x)** |
 | `fused_gated_attn_norm` | Prefill `4 × 512 × 4096` (Qwen3.5, 74.5% L4 peak) | 2.013 ms | **0.225 ms (8.9x)** | **0.223 ms (9.0x)** | **0.658 ms (10.5x)** |
 | `fused_qk_norm_rope` | Prefill `4 × 512`, GQA `32q/8k × 128` (Qwen3) | 2.449 ms | **0.220 ms (11.1x)** | **0.221 ms (11.1x)** | **1.011 ms (8.2x)** |
