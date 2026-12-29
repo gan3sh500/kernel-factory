@@ -1,0 +1,6 @@
+[general]
+name = "fused_w4a16_matmul"
+universal = true
+
+[torch]
+universal = true

@@ -1,0 +1,6 @@
+[general]
+name = "fused_ergo_squared_relu_norm"
+universal = true
+
+[torch]
+universal = true

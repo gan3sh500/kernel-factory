@@ -1,0 +1,6 @@
+[general]
+name = "fused_moe_grouped_gemm"
+universal = true
+
+[torch]
+universal = true

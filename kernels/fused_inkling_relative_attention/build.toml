@@ -1,0 +1,6 @@
+[general]
+name = "fused_inkling_relative_attention"
+universal = true
+
+[torch]
+universal = true

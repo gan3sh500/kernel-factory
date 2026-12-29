@@ -1,0 +1,6 @@
+[general]
+name = "fused_ergo_gated_residual"
+universal = true
+
+[torch]
+universal = true
