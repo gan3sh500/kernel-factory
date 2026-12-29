@@ -14,7 +14,22 @@ A CLI (`kf`) and Agent Skill (`skills/kernel-factory/SKILL.md`) for quickly iden
 - **Build & Push (`kf push`)**: Package via `kernel-builder` and upload to the Hugging Face Hub.
 - **Self-Improving Skill**: `skills/kernel-factory/SKILL.md` + `LEARNINGS.md` capture hardware quirks and optimization wins across kernels.
 
-## Benchmarks (NVIDIA L4, Cold-HBM, `bfloat16`)
+## End-to-End Model Stack Benchmarks (NVIDIA L4, Cold-HBM, `bfloat16`)
+
+Full multi-layer model stacks using real `cuBLAS` linear projections/MLPs, real Flash SDPA, and real `cuDNN` convolutions (timed with a 256 MB L2 flush between iterations):
+
+| Model Stack | Kernels Applied | Workload | Eager PyTorch | Kernelized | E2E Speedup |
+| :--- | :--- | :--- | ---: | ---: | ---: |
+| **Ergo / DeepSeek-V3 MoE** *(4-layer, 128 experts)* | `grouped_topk_router` + `moe_grouped_gemm` + `moe_permute` + `ergo_squared_relu_norm` + `ergo_gated_residual` | Prefill `B=2, L=512` | 236.34 ms | **8.54 ms** | **27.7x** |
+| **Ergo / DeepSeek-V3 MoE** *(4-layer, 128 experts)* | Same 5 MoE kernels | Training `B=2, L=512` (fwd+bwd) | 2658.86 ms | **22.67 ms** | **117.3x** |
+| **Inkling-2 Relative-Attn** *(6-layer, 2048d)* | `fused_inkling_relative_attention` | Prefill `B=2, L=2048` | 310.58 ms | **60.66 ms** | **5.12x** |
+| **Inkling-2 Relative-Attn** *(6-layer, 2048d)* | `fused_inkling_relative_attention` | Training `B=2, L=1024` (fwd+bwd) | 224.19 ms | **94.63 ms** | **2.37x** |
+| **BigVGAN / DAC Audio Vocoder** *(6 ResBlocks)* | `fused_snake_activation` | Inference `1×256×65536` | 63.33 ms | **18.00 ms** | **3.52x** |
+| **SAM 2 / Florence-2 ViT** *(12-block)* | `fused_window_attention_2d` | Inference `4×64×64` | — | — | **1.40x** |
+| **Wan2.1 / LTX-2.5 3D Video DiT** *(8-layer)* | `fused_3d_window_attention` | Inference `1×16×32×32×1024` | 131.84 ms | **100.46 ms** | **1.31x** |
+| **Qwen4 3:1 Hybrid Stack** *(8-layer)* | `fused_chunked_gated_delta_net` + `fused_block_sparse_attention` | Prefill `L=1024` / Train `L=512` | 2179.2 / 5644.9 ms | **13.56 / 35.64 ms** | **160.7x / 158.4x** |
+
+## Per-Kernel Benchmarks (NVIDIA L4, Cold-HBM, `bfloat16`)
 
 All kernels are verified across **Inference**, **Training (fwd+bwd)**, and **`torch.compile(fullgraph=True)`**, timed with a **256 MB L2 cache flush** between iterations:
 
