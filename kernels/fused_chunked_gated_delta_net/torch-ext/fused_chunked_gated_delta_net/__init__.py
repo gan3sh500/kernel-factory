@@ -230,12 +230,9 @@ try:
         key=["D", "CHUNK_SIZE"],
     )
     @triton.jit
-    def _chunked_bwd_parallel_kernel(
+    def _chunked_bwd_local_kernel(
         q_ptr,
         k_ptr,
-        v_ptr,
-        g_ptr,
-        beta_ptr,
         w_ptr,
         u_ptr,
         g_cum_ptr,
@@ -244,9 +241,9 @@ try:
         ds_chunk_ptr,
         dq_ptr,
         dk_ptr,
-        dv_ptr,
-        dg_ptr,
-        dbeta_ptr,
+        dw_ptr,
+        du_ptr,
+        dg_part_ptr,
         stride_bh_l,
         stride_l,
         stride_g_bh,
@@ -254,9 +251,8 @@ try:
         stride_sc_c,
         D: tl.constexpr,
         CHUNK_SIZE: tl.constexpr,
-        NUM_SQUARES: tl.constexpr,
     ):
-        """Zero-s_hist pure Tensor-Core parallel chunked WY backward."""
+        """Backward Stage B1: compute dq, dk_1, dW, dU, and partial dG (low shared mem)."""
         c = tl.program_id(0)
         bh = tl.program_id(1)
         offs_c = tl.arange(0, CHUNK_SIZE)
@@ -266,23 +262,18 @@ try:
 
         q_base = q_ptr + bh * stride_bh_l
         k_base = k_ptr + bh * stride_bh_l
-        v_base = v_ptr + bh * stride_bh_l
         w_base = w_ptr + bh * stride_bh_l
         u_base = u_ptr + bh * stride_bh_l
         do_base = do_ptr + bh * stride_bh_l
         dq_base = dq_ptr + bh * stride_bh_l
         dk_base = dk_ptr + bh * stride_bh_l
-        dv_base = dv_ptr + bh * stride_bh_l
-        g_base = g_ptr + bh * stride_g_bh
-        b_base = beta_ptr + bh * stride_g_bh
+        dw_base = dw_ptr + bh * stride_bh_l
+        du_base = du_ptr + bh * stride_bh_l
         gc_base = g_cum_ptr + bh * stride_g_bh
-        dg_base = dg_ptr + bh * stride_g_bh
-        db_base = dbeta_ptr + bh * stride_g_bh
+        dgp_base = dg_part_ptr + bh * stride_g_bh
 
-        # Load chunk tensors
         q_raw = tl.load(q_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
         k_raw = tl.load(k_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
-        v_raw = tl.load(v_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
         W_raw = tl.load(w_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
         U_raw = tl.load(u_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
         do_raw = tl.load(do_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
@@ -290,24 +281,19 @@ try:
 
         G_c = tl.load(gc_base + t_start + offs_c)
         G_last = tl.load(gc_base + t_start + CHUNK_SIZE - 1)
-        b_c = tl.load(b_base + t_start + offs_c).to(tl.float32)
-
         S_c = tl.load(s_chunk_ptr + bh * stride_sc_bh + c * stride_sc_c + s_offs)
         dS_next = tl.load(ds_chunk_ptr + bh * stride_sc_bh + c * stride_sc_c + s_offs)
         S_cast = S_c.to(in_dtype)
         dS_cast = dS_next.to(in_dtype)
 
-        # 1. Recompute U_adj and intra-chunk attention
         U_adj = U_raw.to(tl.float32) - tl.dot(W_raw, S_cast).to(tl.float32)
         U_adj_cast = U_adj.to(in_dtype)
 
         qk = tl.dot(q_raw, tl.trans(k_raw)).to(tl.float32)
         mask_ge = offs_c[:, None] >= offs_c[None, :]
-        mask_gt = offs_c[:, None] > offs_c[None, :]
         intra_decay = tl.exp(tl.where(mask_ge, G_c[:, None] - G_c[None, :], -1.0e9))
         attn = tl.where(mask_ge, qk * intra_decay, 0.0)
 
-        # 2. Output & state gradients
         k_exp = tl.exp(G_last - G_c)[:, None]
         k_scaled = (k_raw.to(tl.float32) * k_exp).to(in_dtype)
         dU_adj = tl.dot(tl.trans(attn.to(in_dtype)), do_raw).to(tl.float32) + tl.dot(k_scaled, dS_cast).to(tl.float32)
@@ -322,11 +308,83 @@ try:
 
         d_k_scaled = tl.dot(U_adj_cast, tl.trans(dS_cast)).to(tl.float32)
         dk_1 = tl.dot(tl.trans(d_qk), q_raw).to(tl.float32) + d_k_scaled * k_exp
+        tl.store(dk_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], dk_1.to(in_dtype))
 
-        # 3. Adjoint through WY solve: (I + A) W = rhs_w, (I + A) U = rhs_u
         dW = -tl.dot(dU_adj.to(in_dtype), tl.trans(S_cast)).to(tl.float32)
-        dU = dU_adj
+        tl.store(dw_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], dW.to(in_dtype))
+        tl.store(du_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], dU_adj.to(in_dtype))
 
+        dG_q = tl.sum(d_q_scaled * (q_raw.to(tl.float32) * q_exp), axis=1)
+        d_attn_w = d_attn_raw * attn
+        dG_attn = tl.sum(d_attn_w, axis=1) - tl.sum(d_attn_w, axis=0)
+        dG_k_elem = tl.sum(d_k_scaled * (k_raw.to(tl.float32) * k_exp), axis=1)
+        dG_k_last = tl.sum(dG_k_elem, axis=0) + tl.exp(G_last) * tl.sum(dS_next * S_c)
+        dG_part = dG_q + dG_attn - dG_k_elem
+        dG_part = tl.where(offs_c == (CHUNK_SIZE - 1), dG_part + dG_k_last, dG_part)
+        tl.store(dgp_base + t_start + offs_c, dG_part)
+
+    @triton.autotune(
+        configs=[
+            triton.Config({}, num_warps=4, num_stages=1),
+            triton.Config({}, num_warps=8, num_stages=1),
+        ],
+        key=["D", "CHUNK_SIZE"],
+    )
+    @triton.jit
+    def _chunked_bwd_wy_kernel(
+        k_ptr,
+        v_ptr,
+        beta_ptr,
+        w_ptr,
+        u_ptr,
+        g_cum_ptr,
+        dw_ptr,
+        du_ptr,
+        dg_part_ptr,
+        dk_ptr,
+        dv_ptr,
+        dg_ptr,
+        dbeta_ptr,
+        stride_bh_l,
+        stride_l,
+        stride_g_bh,
+        D: tl.constexpr,
+        CHUNK_SIZE: tl.constexpr,
+        NUM_SQUARES: tl.constexpr,
+    ):
+        """Backward Stage B2: WY adjoint producing dv, final dk, dbeta, and dg (low shared mem)."""
+        c = tl.program_id(0)
+        bh = tl.program_id(1)
+        offs_c = tl.arange(0, CHUNK_SIZE)
+        offs_d = tl.arange(0, D)
+        t_start = c * CHUNK_SIZE
+
+        k_base = k_ptr + bh * stride_bh_l
+        v_base = v_ptr + bh * stride_bh_l
+        w_base = w_ptr + bh * stride_bh_l
+        u_base = u_ptr + bh * stride_bh_l
+        dw_base = dw_ptr + bh * stride_bh_l
+        du_base = du_ptr + bh * stride_bh_l
+        dk_base = dk_ptr + bh * stride_bh_l
+        dv_base = dv_ptr + bh * stride_bh_l
+        b_base = beta_ptr + bh * stride_g_bh
+        gc_base = g_cum_ptr + bh * stride_g_bh
+        dgp_base = dg_part_ptr + bh * stride_g_bh
+        dg_base = dg_ptr + bh * stride_g_bh
+        db_base = dbeta_ptr + bh * stride_g_bh
+
+        k_raw = tl.load(k_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
+        v_raw = tl.load(v_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
+        W_raw = tl.load(w_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
+        U_raw = tl.load(u_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
+        dW_raw = tl.load(dw_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
+        dU_raw = tl.load(du_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
+        in_dtype = k_raw.dtype
+
+        G_c = tl.load(gc_base + t_start + offs_c)
+        b_c = tl.load(b_base + t_start + offs_c).to(tl.float32)
+
+        mask_gt = offs_c[:, None] > offs_c[None, :]
         kk = tl.dot(k_raw, tl.trans(k_raw)).to(tl.float32)
         strict_decay = tl.exp(tl.where(mask_gt, G_c[:, None] - G_c[None, :], -1.0e9))
         A = tl.where(mask_gt, b_c[:, None] * strict_decay * kk, 0.0)
@@ -338,8 +396,8 @@ try:
             P = tl.dot(P.to(in_dtype), P.to(in_dtype)).to(tl.float32)
 
         MT = tl.trans(M).to(in_dtype)
-        d_rhs_w = tl.dot(MT, dW.to(in_dtype)).to(tl.float32)
-        d_rhs_u = tl.dot(MT, dU.to(in_dtype)).to(tl.float32)
+        d_rhs_w = tl.dot(MT, dW_raw).to(tl.float32)
+        d_rhs_u = tl.dot(MT, dU_raw).to(tl.float32)
 
         dA = tl.where(
             mask_gt,
@@ -347,40 +405,29 @@ try:
             0.0,
         )
 
-        # Gradients of v, beta, k from rhs_u, rhs_w, and A
         dv_c = b_c[:, None] * d_rhs_u
         tl.store(dv_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], dv_c.to(in_dtype))
 
         k_f32 = k_raw.to(tl.float32)
         v_f32 = v_raw.to(tl.float32)
-        q_f32 = q_raw.to(tl.float32)
 
         dbeta_u = tl.sum(d_rhs_u * v_f32, axis=1)
         dbeta_w = tl.exp(G_c) * tl.sum(d_rhs_w * k_f32, axis=1)
         dA_decay = dA * strict_decay
         dbeta_A = tl.sum(dA_decay * kk, axis=1)
-        dbeta_c = dbeta_u + dbeta_w + dbeta_A
-        tl.store(db_base + t_start + offs_c, dbeta_c.to(in_dtype))
+        tl.store(db_base + t_start + offs_c, (dbeta_u + dbeta_w + dbeta_A).to(in_dtype))
 
+        dk_1 = tl.load(dk_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :]).to(tl.float32)
         dk_w = (b_c * tl.exp(G_c))[:, None] * d_rhs_w
         d_kk = dA_decay * b_c[:, None]
         dk_A = tl.dot((d_kk + tl.trans(d_kk)).to(in_dtype), k_raw).to(tl.float32)
-        dk_c = dk_1 + dk_w + dk_A
-        tl.store(dk_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], dk_c.to(in_dtype))
+        tl.store(dk_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], (dk_1 + dk_w + dk_A).to(in_dtype))
 
-        # 4. Total dG_c -> dg_c via reverse cumsum
-        dG_q = tl.sum(d_q_scaled * (q_f32 * q_exp), axis=1)
-        d_attn_weighted = d_attn_raw * attn
-        dG_attn = tl.sum(d_attn_weighted, axis=1) - tl.sum(d_attn_weighted, axis=0)
-        dG_k_elem = tl.sum(d_k_scaled * (k_f32 * k_exp), axis=1)
-        dG_k_last = tl.sum(dG_k_elem, axis=0) + tl.exp(G_last) * tl.sum(dS_next * S_c)
+        dG_part = tl.load(dgp_base + t_start + offs_c)
         dG_w = tl.sum(d_rhs_w * ((b_c * tl.exp(G_c))[:, None] * k_f32), axis=1)
         dA_A = dA * A
         dG_A = tl.sum(dA_A, axis=1) - tl.sum(dA_A, axis=0)
-
-        dG_c = dG_q + dG_attn - dG_k_elem + dG_w + dG_A
-        dG_c = tl.where(offs_c == (CHUNK_SIZE - 1), dG_c + dG_k_last, dG_c)
-        dg_c = tl.cumsum(dG_c, axis=0, reverse=True)
+        dg_c = tl.cumsum(dG_part + dG_w + dG_A, axis=0, reverse=True)
         tl.store(dg_base + t_start + offs_c, dg_c.to(in_dtype))
 
     HAS_TRITON = True
@@ -526,15 +573,15 @@ class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
         dq_3d = torch.empty_like(q_3d)
         dk_3d = torch.empty_like(k_3d)
         dv_3d = torch.empty_like(v_3d)
+        dw_3d = torch.empty_like(w_3d)
+        du_3d = torch.empty_like(u_3d)
+        dg_part = torch.empty((BH, L), device=q.device, dtype=torch.float32)
         dg_2d = torch.empty_like(g_2d)
         db_2d = torch.empty_like(b_2d)
 
-        _chunked_bwd_parallel_kernel[(num_chunks, BH)](
+        _chunked_bwd_local_kernel[(num_chunks, BH)](
             q_3d,
             k_3d,
-            v_3d,
-            g_2d,
-            b_2d,
             w_3d,
             u_3d,
             g_cum,
@@ -543,14 +590,35 @@ class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
             ds_chunk,
             dq_3d,
             dk_3d,
+            dw_3d,
+            du_3d,
+            dg_part,
+            q_3d.stride(0),
+            q_3d.stride(1),
+            g_cum.stride(0),
+            s_chunk.stride(0),
+            s_chunk.stride(1),
+            D=D,
+            CHUNK_SIZE=cs,
+        )
+
+        _chunked_bwd_wy_kernel[(num_chunks, BH)](
+            k_3d,
+            v_3d,
+            b_2d,
+            w_3d,
+            u_3d,
+            g_cum,
+            dw_3d,
+            du_3d,
+            dg_part,
+            dk_3d,
             dv_3d,
             dg_2d,
             db_2d,
-            q_3d.stride(0),
-            q_3d.stride(1),
-            g_2d.stride(0),
-            s_chunk.stride(0),
-            s_chunk.stride(1),
+            k_3d.stride(0),
+            k_3d.stride(1),
+            g_cum.stride(0),
             D=D,
             CHUNK_SIZE=cs,
             NUM_SQUARES=num_squares,
