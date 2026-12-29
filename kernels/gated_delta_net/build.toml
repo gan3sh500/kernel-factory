@@ -1,0 +1,10 @@
+[general]
+name = "gated-delta-net"
+version = 1
+backends = ["cuda"]
+
+[general.hub]
+repo-id = "gan3sh500/gated-delta-net"
+
+[torch]
+src = ["torch-ext/gated_delta_net"]
