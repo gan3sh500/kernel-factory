@@ -22,6 +22,7 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 - **Multi-row / persistent grid coarsening (`ROWS_PER_BLOCK`)**: Launching 16k+ tiny blocks (1 group per block) incurs scheduling overhead and reloads 1D weights (`weight`) from memory on every row. Processing 4–8 rows per program loads `weight` **once into registers** and amortizes launch overhead.
 - **Streaming eviction hints**: For large streaming tensors (`x`, `gate`) that are read once, use `eviction_policy="evict_first"` so they don't evict reused `weight` tensors from L2.
 - **Avoid full-tensor `dw_partial` in backward**: Writing a `(n_rows, hidden_size)` fp32 `dw_partial` tensor to HBM and reducing it in a second kernel adds a huge HBM round-trip. Instead, accumulate `dw` in registers across `ROWS_PER_BLOCK` (or a persistent grid of `num_sms` blocks) and reduce only `(num_blocks, hidden_size)`.
+- **Triton autotune + variable-grid partial buffers**: When autotuning `ROWS_PER_BLOCK` with a shared partial-reduction buffer (`dw_partial_ptr`), **always pass `reset_to_zero=["dw_partial_ptr"]`** to `@triton.autotune` — otherwise a smaller `ROWS_PER_BLOCK` trial leaves stale values in higher row indices that corrupt `dw_partial.sum(dim=0)` when a larger `ROWS_PER_BLOCK` wins.
 
 ## 4. Recorded Kernel Benchmarks
 | Kernel | GPU | Dtype | Shape | Cold-HBM Inference | Bandwidth (% Peak) | Training (fwd+bwd) | Notes |

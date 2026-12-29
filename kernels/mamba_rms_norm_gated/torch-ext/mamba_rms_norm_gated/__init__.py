@@ -85,6 +85,7 @@ try:
             triton.Config({"ROWS_PER_BLOCK": 8}, num_warps=8, num_stages=2),
         ],
         key=["group_size", "HAS_GATE"],
+        reset_to_zero=["dw_partial_ptr"],
     )
     @triton.jit
     def _mamba_rms_norm_gated_bwd_kernel(
