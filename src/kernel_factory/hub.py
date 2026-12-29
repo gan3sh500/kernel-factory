@@ -75,11 +75,18 @@ def fetch_remote_modeling_files(
 
 def fetch_existing_kernels(
     orgs: tuple[str, ...] = ("kernels-community",),
+    include_hub_wide: bool = True,
     token: str | None = None,
 ) -> list[str]:
-    """List existing kernel repos from Hugging Face kernel organizations."""
+    """List existing kernel repos Hub-wide (tag='kernels') and from kernel orgs."""
     api = HfApi(token=token)
     repos: list[str] = []
+    if include_hub_wide:
+        try:
+            for model in api.list_models(filter="kernels", sort="downloads", limit=500):
+                repos.append(model.id)
+        except Exception:
+            pass
     for org in orgs:
         try:
             for model in api.list_models(author=org, limit=200):

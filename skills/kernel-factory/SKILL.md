@@ -23,6 +23,7 @@ kf scan --model <org/model-name> --json
 ```
 
 Pick the highest-priority `status: "missing"` operation (or `"hub_exists_not_wired"` if the user wants to wire an existing kernel with `@use_kernel_forward_from_hub`).
+**Always verify Hub-wide** (all repos tagged `kernels`, not just `kernels-community`, plus multi-op bundles like `liger-kernels` or `mamba-ssm`) that the op is genuinely missing before scaffolding.
 
 ### 2. Scaffold the Kernel Project
 ```bash
