@@ -529,9 +529,9 @@ def fused_chunked_gated_delta_net_inference(q, k, v, g, beta):
 class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, q, k, v, g, beta):
-        cs = 32 if q.dtype == torch.float32 else 64
+        # chunk_size=32 fits <55KB shared mem on all GPUs (T4/L4/A100/H100) with zero s_hist
         o, w_3d, u_3d, g_cum, s_chunk, chunk_size = _triton_chunked_forward(
-            q, k, v, g, beta, chunk_size=cs, save_chunk_states=True
+            q, k, v, g, beta, chunk_size=32, save_chunk_states=True
         )
         ctx.save_for_backward(q, k, v, g, beta, w_3d, u_3d, g_cum, s_chunk)
         ctx.chunk_size = chunk_size
