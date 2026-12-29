@@ -41,4 +41,4 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 | `fused_gated_attn_norm` | L4 | bf16 | `4 × 512 × 4096` | **0.225 ms (8.9x)** | **223.5 GB/s (74.5%)** | **0.658 ms (10.5x)** | Zero-bug first run; hit 74.5% L4 peak immediately |
 | `fused_softcap_attention` | L4 | bf16 | `2 × 16 × 2048 × 128` | **1.084 ms (36.0x)** | 31.7 TFLOP/s | **5.398 ms (17.5x)** | Compile 43.7x (`0.893 ms`); Gemma-4 softcap |
 | `fused_block_sparse_attention` | L4 | bf16 | `2 × 16 × 4096 × 64` | **0.349 ms (298.1x)** | — | **6.535 ms (39.1x)** | Compile 304.4x; 87.5% sparse DSA/QSA |
-| `fused_chunked_gated_delta_net` | L4 | bf16 | `4 × 8 × 2048 × 64` | **0.533 ms (1295.4x)** | — | — | WY Tensor-Core chunks; 4.2x faster than recurrent |
+| `fused_chunked_gated_delta_net` | L4 | bf16 | `4 × 8 × 2048 × 64` | **0.318 ms (2166x)** | — | — | `CHUNK_SIZE=64` + bf16 Tensor Cores: **1.29x faster than FLA (`0.411 ms`)** |

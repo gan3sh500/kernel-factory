@@ -16,8 +16,8 @@ All kernels are verified across **Inference**, **Training (fwd+bwd)**, and **`to
 
 | Kernel | Workload | Eager PyTorch | Inference | Compile (`fullgraph`) | Training (fwd+bwd) |
 | :--- | :--- | ---: | ---: | ---: | ---: |
-| `fused_chunked_gated_delta_net` | Prefill `4 × 8 × 2048 × 64` (Qwen3.5 / Qwen4 WY) | 689.77 ms | **0.533 ms (1295.4x)** | **0.535 ms (1290.4x)** | — |
-| `fused_chunked_gated_delta_net` | Prefill `4 × 8 × 512 × 64` (Qwen3.5 / Qwen4 WY) | 170.39 ms | **0.145 ms (1171.8x)** | **0.146 ms (1163.6x)** | — |
+| `fused_chunked_gated_delta_net` | Prefill `4 × 8 × 2048 × 64` (Qwen3.5 / Qwen4, **1.29x faster than FLA**) | 689.77 ms | **0.318 ms (2166x)** | **0.318 ms (2166x)** | — |
+| `fused_chunked_gated_delta_net` | Prefill `4 × 8 × 512 × 64` (Qwen3.5 / Qwen4, **1.06x faster than FLA**) | 170.39 ms | **0.108 ms (1585x)** | **0.108 ms (1585x)** | — |
 | `fused_block_sparse_attention` | `2 × 16 × 4096 × 64`, 87.5% sparse (DeepSeek-V3.2 / Qwen4) | 104.10 ms | **0.349 ms (298.1x)** | **0.342 ms (304.4x)** | **6.535 ms (39.1x)** |
 | `fused_block_sparse_attention` | `2 × 16 × 2048 × 64`, 75% sparse (DeepSeek-V3.2 / Qwen4) | 26.65 ms | **0.186 ms (143.0x)** | **0.183 ms (145.4x)** | **2.744 ms (23.7x)** |
 | `fused_softcap_attention` | `2 × 16 × 2048 × 128`, cap=50 (Gemma-4, 31.7 TFLOP/s) | 39.04 ms | **1.084 ms (36.0x)** | **0.893 ms (43.7x)** | **5.398 ms (17.5x)** |
