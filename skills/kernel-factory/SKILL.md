@@ -31,23 +31,28 @@ This creates:
 - `verify.py` (accuracy harness emitting JSON)
 - `bench.py` (latency benchmark harness emitting JSON)
 
-### 3. Implement Reference & Kernel
-1. Copy the exact PyTorch `forward` logic from the target model into `reference.py` and add realistic shapes from `config.json` (plus edge cases: non-power-of-2 hidden dims, odd sequence lengths, `fp16`/`bf16`/`fp32`).
-2. Implement the optimized kernel in `torch-ext/<op_name>/__init__.py` (Triton) or `csrc/<op_name>.cu` (CUDA).
+### 3. Implement Reference & 3 Kernel Modes
+Always prepare **3 versions** of every kernel so it works across all Hugging Face `kernels` modes:
+1. **Inference (`Mode.INFERENCE`)**: Forward-only kernel (do not write backward state to HBM).
+2. **Training (`Mode.TRAINING`)**: Forward + fused backward via `torch.autograd.Function`.
+3. **Compile (`Mode.TORCH_COMPILE`)**: `torch.library.custom_op` + `register_fake` wrapper so `torch.compile(fullgraph=True)` has zero graph breaks.
 
-### 4. Verify & Benchmark Loop
+Copy the exact PyTorch `forward` logic from the target model into `reference.py` and add realistic shapes from `config.json` (plus decode/edge cases across `fp16`/`bf16`/`fp32`).
+
+### 4. Verify & Benchmark Loop (with Roofline Check)
 Choose the runner based on available hardware:
-- **Local GPU (or inside Colab):** `--runner local`
+- **Local GPU (or inside Colab T4/L4/G4/A100):** `--runner local`
 - **No local GPU:** `--runner hf-jobs --flavor l4x1` (requires `HF_TOKEN`)
 
 ```bash
-kf verify ./<op_name> --runner hf-jobs --flavor l4x1 --json
-kf bench ./<op_name> --runner hf-jobs --flavor l4x1 --json
+kf verify ./<op_name> --runner local --json
+kf bench ./<op_name> --runner local --json
 ```
 
 Iterate until:
-- `all_passed` is `true` across all dtypes and shapes (`fp16`, `bf16`, `fp32`).
-- `speedup > 1.0` against eager PyTorch (and ideally beats `torch.compile`).
+- `all_passed` is `true` across all 3 modes (`inference`, `training` fwd+bwd, `compile`) and dtypes.
+- `bench.py` reports `near_gpu_limit: true` (>=70% of GPU peak bandwidth for memory-bound ops, or >=70% peak compute for compute-bound ops) and clear speedup over eager PyTorch.
+- Check `telemetry_before` / `telemetry_after` (`sm_clock_mhz`, `power_draw_w`) to ensure results aren't skewed by thermal/power throttling.
 
 ### 5. Build & Push (Release Gate)
 Only push after verification passes and benchmarks show a clear speedup:

@@ -71,16 +71,39 @@ except ImportError:
     HAS_TRITON = False
 
 
-def {pkg_name}(x: torch.Tensor) -> torch.Tensor:
-    """Forward entry point for {op_name}."""
+def {pkg_name}_inference(x: torch.Tensor) -> torch.Tensor:
+    """Inference-only entry point for {op_name} (Mode.INFERENCE)."""
     if not HAS_TRITON or not x.is_cuda:
-        # Fallback for CPU/non-Triton environments
         return x.clone()
     y = torch.empty_like(x)
     n_elements = x.numel()
     grid = lambda meta: (triton.cdiv(n_elements, meta["BLOCK_SIZE"]),)
     _{pkg_name}_kernel[grid](x, y, n_elements, BLOCK_SIZE=1024)
     return y
+
+
+class _{pkg_name.title().replace('_', '')}Fn(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x: torch.Tensor) -> torch.Tensor:
+        return {pkg_name}_inference(x)
+
+    @staticmethod
+    def backward(ctx, dy: torch.Tensor) -> torch.Tensor:
+        # TODO: Replace with fused backward kernel
+        return dy.clone()
+
+
+def {pkg_name}_training(x: torch.Tensor) -> torch.Tensor:
+    """Training-ready entry point for {op_name} (Mode.TRAINING)."""
+    return _{pkg_name.title().replace('_', '')}Fn.apply(x)
+
+
+def {pkg_name}_compile(x: torch.Tensor) -> torch.Tensor:
+    """torch.compile-friendly entry point for {op_name} (Mode.TORCH_COMPILE)."""
+    return {pkg_name}_inference(x)
+
+
+{pkg_name} = {pkg_name}_inference
 '''
         (torch_ext_dir / "__init__.py").write_text(kernel_impl, encoding="utf-8")
     else:
