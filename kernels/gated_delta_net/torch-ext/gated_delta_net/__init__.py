@@ -13,7 +13,7 @@ try:
             triton.Config({}, num_warps=4, num_stages=2),
             triton.Config({}, num_warps=8, num_stages=2),
         ],
-        key=["D", "SAVE_STATES"],
+        key=["D", "HAS_INIT_STATE", "STORE_FINAL_STATE", "SAVE_STATES"],
     )
     @triton.jit
     def _gated_delta_net_fwd_kernel(
@@ -23,21 +23,30 @@ try:
         g_ptr,
         beta_ptr,
         o_ptr,
+        s_init_ptr,
+        s_final_ptr,
         s_hist_ptr,
         L,
         stride_q_bh,
         stride_q_l,
         stride_g_bh,
+        stride_s_bh,
         stride_sh_bh,
         stride_sh_l,
         D: tl.constexpr,
+        HAS_INIT_STATE: tl.constexpr,
+        STORE_FINAL_STATE: tl.constexpr,
         SAVE_STATES: tl.constexpr,
     ):
         bh = tl.program_id(0)
         offs = tl.arange(0, D)
+        s_offs = offs[:, None] * D + offs[None, :]
 
         # Recurrent state S (D, D) lives entirely in SRAM/registers
-        S = tl.zeros((D, D), dtype=tl.float32)
+        if HAS_INIT_STATE:
+            S = tl.load(s_init_ptr + bh * stride_s_bh + s_offs).to(tl.float32)
+        else:
+            S = tl.zeros((D, D), dtype=tl.float32)
 
         q_base = q_ptr + bh * stride_q_bh
         k_base = k_ptr + bh * stride_q_bh
@@ -48,7 +57,6 @@ try:
 
         if SAVE_STATES:
             sh_base = s_hist_ptr + bh * stride_sh_bh
-            s_offs = offs[:, None] * D + offs[None, :]
 
         for t in range(L):
             if SAVE_STATES:
@@ -67,6 +75,9 @@ try:
             o_t = tl.sum(S * q_t[:, None], axis=0)
 
             tl.store(o_base + t * stride_q_l + offs, o_t)
+
+        if STORE_FINAL_STATE:
+            tl.store(s_final_ptr + bh * stride_s_bh + s_offs, S)
 
     @triton.autotune(
         configs=[
@@ -176,7 +187,16 @@ def _pytorch_fallback(q, k, v, g, beta):
     return torch.stack(outs, dim=2).to(orig_dtype)
 
 
-def _triton_forward(q, k, v, g, beta, save_states: bool):
+def _triton_forward(
+    q,
+    k,
+    v,
+    g,
+    beta,
+    save_states: bool,
+    initial_state: torch.Tensor | None = None,
+    return_final_state: bool = False,
+):
     B, H, L, D = q.shape
     BH = B * H
     q_3d = q.contiguous().view(BH, L, D)
@@ -186,6 +206,13 @@ def _triton_forward(q, k, v, g, beta, save_states: bool):
     b_2d = beta.contiguous().view(BH, L)
     o_3d = torch.empty_like(q_3d)
 
+    has_init = initial_state is not None
+    s_init = initial_state.contiguous().view(BH, D, D) if has_init else q_3d
+    s_final = (
+        torch.empty((BH, D, D), device=q.device, dtype=torch.float32)
+        if return_final_state
+        else q_3d
+    )
     s_hist = (
         torch.empty((BH, L, D, D), device=q.device, dtype=torch.float32)
         if save_states
@@ -200,32 +227,56 @@ def _triton_forward(q, k, v, g, beta, save_states: bool):
         g_2d,
         b_2d,
         o_3d,
+        s_init,
+        s_final,
         s_hist,
         L,
         q_3d.stride(0),
         q_3d.stride(1),
         g_2d.stride(0),
+        s_init.stride(0) if has_init else (s_final.stride(0) if return_final_state else 0),
         s_hist.stride(0) if save_states else 0,
         s_hist.stride(1) if save_states else 0,
         D=D,
+        HAS_INIT_STATE=has_init,
+        STORE_FINAL_STATE=return_final_state,
         SAVE_STATES=save_states,
     )
-    return o_3d.view_as(q), (s_hist if save_states else None)
+    final_out = s_final.view(B, H, D, D) if return_final_state else None
+    return o_3d.view_as(q), (s_hist if save_states else None), final_out
 
 
 # 1. INFERENCE MODE
-def gated_delta_net_inference(q, k, v, g, beta):
+def gated_delta_net_inference(
+    q,
+    k,
+    v,
+    g,
+    beta,
+    initial_state: torch.Tensor | None = None,
+    return_final_state: bool = False,
+):
     if not HAS_TRITON or not q.is_cuda:
-        return _pytorch_fallback(q, k, v, g, beta)
-    o, _ = _triton_forward(q, k, v, g, beta, save_states=False)
-    return o
+        o = _pytorch_fallback(q, k, v, g, beta)
+        return (o, None) if return_final_state else o
+    o, _, final_s = _triton_forward(
+        q,
+        k,
+        v,
+        g,
+        beta,
+        save_states=False,
+        initial_state=initial_state,
+        return_final_state=return_final_state,
+    )
+    return (o, final_s) if return_final_state else o
 
 
 # 2. TRAINING MODE
 class _GatedDeltaNetFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, q, k, v, g, beta):
-        o, s_hist = _triton_forward(q, k, v, g, beta, save_states=True)
+        o, s_hist, _ = _triton_forward(q, k, v, g, beta, save_states=True)
         ctx.save_for_backward(q, k, v, g, beta, s_hist)
         return o
 
