@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kernel-factory"
+version = "0.1.0"
+description = "CLI and Agent Skill to discover missing Hugging Face kernels, scaffold, verify, benchmark, and push fast kernels."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "typer>=0.12.0",
+    "rich>=13.7.0",
+    "huggingface-hub>=0.26.0",
+    "pydantic>=2.7.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+kf = "kernel_factory.cli:app"
+kernel-factory = "kernel_factory.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kernel_factory"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
