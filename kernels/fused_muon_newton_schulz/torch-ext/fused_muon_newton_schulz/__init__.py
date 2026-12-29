@@ -10,10 +10,10 @@ try:
 
     @triton.autotune(
         configs=[
-            triton.Config({"BLOCK_M": 32, "BLOCK_K": 32}, num_warps=4, num_stages=1),
-            triton.Config({"BLOCK_M": 64, "BLOCK_K": 32}, num_warps=4, num_stages=2),
-            triton.Config({"BLOCK_M": 64, "BLOCK_K": 64}, num_warps=4, num_stages=3),
-            triton.Config({"BLOCK_M": 128, "BLOCK_K": 32}, num_warps=8, num_stages=2),
+            triton.Config({"BLOCK_M": 32, "BLOCK_K": 32, "GROUP_M": 4}, num_warps=4, num_stages=1),
+            triton.Config({"BLOCK_M": 64, "BLOCK_K": 64, "GROUP_M": 8}, num_warps=4, num_stages=3),
+            triton.Config({"BLOCK_M": 128, "BLOCK_K": 32, "GROUP_M": 8}, num_warps=8, num_stages=3),
+            triton.Config({"BLOCK_M": 128, "BLOCK_K": 64, "GROUP_M": 8}, num_warps=8, num_stages=3),
         ],
         key=["M", "K"],
     )
@@ -27,10 +27,17 @@ try:
         stride_om,
         BLOCK_M: tl.constexpr,
         BLOCK_K: tl.constexpr,
+        GROUP_M: tl.constexpr,
     ):
-        # Compute only upper triangle (pid_m <= pid_n) and mirror to (pid_n, pid_m) -> 2x fewer FLOPs!
-        pid_m = tl.program_id(0)
-        pid_n = tl.program_id(1)
+        # L2-swizzled upper-triangle symmetric GEMM (pid_m <= pid_n) -> 2x fewer FLOPs + high L2 reuse
+        pid = tl.program_id(0)
+        num_tiles = tl.cdiv(M, BLOCK_M)
+        num_pid_in_group = GROUP_M * num_tiles
+        group_id = pid // num_pid_in_group
+        first_pid_m = group_id * GROUP_M
+        group_size_m = tl.minimum(num_tiles - first_pid_m, GROUP_M)
+        pid_m = first_pid_m + ((pid % num_pid_in_group) % group_size_m)
+        pid_n = (pid % num_pid_in_group) // group_size_m
         if pid_m > pid_n:
             return
 
@@ -69,10 +76,10 @@ try:
 
     @triton.autotune(
         configs=[
-            triton.Config({"BLOCK_M": 32, "BLOCK_K": 32}, num_warps=4, num_stages=1),
-            triton.Config({"BLOCK_M": 64, "BLOCK_K": 32}, num_warps=4, num_stages=2),
-            triton.Config({"BLOCK_M": 64, "BLOCK_K": 64}, num_warps=4, num_stages=3),
-            triton.Config({"BLOCK_M": 128, "BLOCK_K": 32}, num_warps=8, num_stages=2),
+            triton.Config({"BLOCK_M": 32, "BLOCK_K": 32, "GROUP_M": 4}, num_warps=4, num_stages=1),
+            triton.Config({"BLOCK_M": 64, "BLOCK_K": 64, "GROUP_M": 8}, num_warps=4, num_stages=3),
+            triton.Config({"BLOCK_M": 128, "BLOCK_K": 32, "GROUP_M": 8}, num_warps=8, num_stages=3),
+            triton.Config({"BLOCK_M": 128, "BLOCK_K": 64, "GROUP_M": 8}, num_warps=8, num_stages=3),
         ],
         key=["M"],
     )
@@ -87,10 +94,17 @@ try:
         coeff_c,
         BLOCK_M: tl.constexpr,
         BLOCK_K: tl.constexpr,
+        GROUP_M: tl.constexpr,
     ):
-        # Compute symmetric B = coeff_b * A + coeff_c * (A @ A) on upper triangle and mirror -> 2x fewer FLOPs!
-        pid_m = tl.program_id(0)
-        pid_n = tl.program_id(1)
+        # L2-swizzled symmetric B = coeff_b * A + coeff_c * (A @ A) on upper triangle -> 2x fewer FLOPs
+        pid = tl.program_id(0)
+        num_tiles = tl.cdiv(M, BLOCK_M)
+        num_pid_in_group = GROUP_M * num_tiles
+        group_id = pid // num_pid_in_group
+        first_pid_m = group_id * GROUP_M
+        group_size_m = tl.minimum(num_tiles - first_pid_m, GROUP_M)
+        pid_m = first_pid_m + ((pid % num_pid_in_group) % group_size_m)
+        pid_n = (pid % num_pid_in_group) // group_size_m
         if pid_m > pid_n:
             return
 
@@ -167,16 +181,18 @@ def fused_muon_newton_schulz_inference(G: torch.Tensor, steps: int = 5, eps: flo
     M, K = X.shape
     A = torch.empty((M, M), device=X.device, dtype=orig_dtype)
     B = torch.empty((M, M), device=X.device, dtype=orig_dtype)
+    X_next = torch.empty_like(X)
 
     for _ in range(steps):
-        _sym_xxt_kernel[lambda meta: (triton.cdiv(M, meta["BLOCK_M"]), triton.cdiv(M, meta["BLOCK_M"]))](
+        _sym_xxt_kernel[lambda meta: (triton.cdiv(M, meta["BLOCK_M"]) * triton.cdiv(M, meta["BLOCK_M"]),)](
             X, A, M, K, X.stride(0), A.stride(0)
         )
-        _sym_poly_b_kernel[lambda meta: (triton.cdiv(M, meta["BLOCK_M"]), triton.cdiv(M, meta["BLOCK_M"]))](
+        _sym_poly_b_kernel[lambda meta: (triton.cdiv(M, meta["BLOCK_M"]) * triton.cdiv(M, meta["BLOCK_M"]),)](
             A, B, M, A.stride(0), B.stride(0), b, c
         )
-        # X = a * X + B @ X via cuBLAS addmm
-        X = torch.addmm(X, B, X, beta=a, alpha=1.0)
+        # X_next = a * X + B @ X via cuBLAS addmm (zero per-step allocation)
+        torch.addmm(X, B, X, beta=a, alpha=1.0, out=X_next)
+        X, X_next = X_next, X
 
     return X.transpose(-2, -1).contiguous() if transposed else X
 
