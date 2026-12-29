@@ -4,7 +4,7 @@ version = 1
 backends = ["cuda"]
 
 [general.hub]
-repo-id = "gan3sh500/fused-mrope-3d"
+repo-id = "thinkpadganesh/fused-mrope-3d"
 
 [torch]
 src = ["torch-ext/fused_mrope_3d"]

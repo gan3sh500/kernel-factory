@@ -4,7 +4,7 @@ version = 1
 backends = ["cuda"]
 
 [general.hub]
-repo-id = "gan3sh500/fused-qk-norm-rope"
+repo-id = "thinkpadganesh/fused-qk-norm-rope"
 
 [torch]
 src = ["torch-ext/fused_qk_norm_rope"]

@@ -4,7 +4,7 @@ version = 1
 backends = ["cuda"]
 
 [general.hub]
-repo-id = "gan3sh500/fused-grouped-topk-router"
+repo-id = "thinkpadganesh/fused-grouped-topk-router"
 
 [torch]
 src = ["torch-ext/fused_grouped_topk_router"]

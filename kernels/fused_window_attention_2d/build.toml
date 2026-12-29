@@ -4,7 +4,7 @@ version = 1
 backends = ["cuda"]
 
 [general.hub]
-repo-id = "gan3sh500/fused-window-attention-2d"
+repo-id = "thinkpadganesh/fused-window-attention-2d"
 
 [torch]
 src = ["torch-ext/fused_window_attention_2d"]

@@ -4,7 +4,7 @@ version = 1
 backends = ["cuda"]
 
 [general.hub]
-repo-id = "gan3sh500/fused-sliding-window-attention"
+repo-id = "thinkpadganesh/fused-sliding-window-attention"
 
 [torch]
 src = ["torch-ext/fused_sliding_window_attention"]

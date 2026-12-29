@@ -4,7 +4,7 @@ version = 1
 backends = ["cuda"]
 
 [general.hub]
-repo-id = "gan3sh500/fused-gated-attn-norm"
+repo-id = "thinkpadganesh/fused-gated-attn-norm"
 
 [torch]
 src = ["torch-ext/fused_gated_attn_norm"]
