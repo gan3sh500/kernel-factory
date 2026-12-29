@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.webp" alt="kernel-factory logo" width="280" />
+</p>
+
 # kernel-factory
 
 A CLI (`kf`) and Agent Skill (`skills/kernel-factory/SKILL.md`) for quickly identifying missing operations in Hugging Face `kernels` for popular or newly released models, scaffolding `kernel-builder` projects, verifying numerical accuracy, benchmarking performance, and pushing fast kernels to the Hugging Face Hub.
