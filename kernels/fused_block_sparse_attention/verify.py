@@ -34,8 +34,8 @@ def main() -> int:
         if device == "cpu" and dtype == torch.float16:
             continue
         B, H, L, D, bs, kb = tc["B"], tc["H"], tc["L"], tc["D"], tc["block_size"], tc["k_blocks"]
-        atol = 3e-2 if dtype == torch.bfloat16 else (1e-2 if dtype == torch.float16 else 1e-4)
-        rtol = 2e-2 if dtype == torch.bfloat16 else (1e-2 if dtype == torch.float16 else 1e-4)
+        atol = 3e-2 if dtype == torch.bfloat16 else (1e-2 if dtype == torch.float16 else 2e-3)
+        rtol = 2e-2 if dtype == torch.bfloat16 else (1e-2 if dtype == torch.float16 else 2e-3)
 
         torch.manual_seed(0)
         q = torch.randn((B, H, L, D), device=device, dtype=dtype) * 0.5

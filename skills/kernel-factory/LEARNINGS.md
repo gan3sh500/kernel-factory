@@ -12,6 +12,7 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 
 ## 2. Hardware & `torch.compile` Quirks
 - **T4 (`sm_75`) & `bfloat16` compilation**: `torch.cuda.is_bf16_supported()` returns `True` on T4 (emulated bf16), but TorchInductor skips `bfloat16` frames and raises `RuntimeError` under `fullgraph=True`. Always gate `fullgraph=True` `bfloat16` tests on **`torch.cuda.get_device_capability()[0] >= 8`** (Ampere+: A100, L4, G4, H100).
+- **Triton `tl.dot` on `float32` uses TF32 on Ampere/Ada (L4/A100)**: `tl.dot(fp32, fp32)` defaults to TF32 (~10-bit mantissa, `~5e-4` error). Use `atol=2e-3, rtol=2e-3` for `float32` `tl.dot` verification (or pass `input_precision="ieee"` if strict fp32 is required).
 - **Always ship 3 modes per kernel**:
   1. `Mode.INFERENCE` (forward-only, never writes backward state like `rstd` to HBM).
   2. `Mode.TRAINING` (`torch.autograd.Function` with fused backward).
