@@ -14,7 +14,7 @@ try:
             triton.Config({}, num_warps=4, num_stages=2),
             triton.Config({}, num_warps=8, num_stages=2),
         ],
-        key=["D", "CHUNK_SIZE"],
+        key=["D", "CHUNK_SIZE", "SAVE_M"],
     )
     @triton.jit
     def _chunked_wy_solve_kernel(
@@ -25,12 +25,16 @@ try:
         w_ptr,
         u_ptr,
         g_cum_ptr,
+        m_ptr,
         stride_bh_l,
         stride_l,
         stride_g_bh,
+        stride_m_bh,
+        stride_m_c,
         D: tl.constexpr,
         CHUNK_SIZE: tl.constexpr,
         NUM_SQUARES: tl.constexpr,
+        SAVE_M: tl.constexpr,
     ):
         """Per-chunk WY forward substitution: solve (I + A) W = beta*exp(G)*k, (I + A) U = beta*v."""
         chunk_idx = tl.program_id(0)
@@ -72,6 +76,9 @@ try:
         rhs_w = ((b_c * tl.exp(G_c))[:, None] * k_raw.to(tl.float32)).to(in_dtype)
         rhs_u = (b_c[:, None] * v_raw.to(tl.float32)).to(in_dtype)
         M_cast = M.to(in_dtype)
+        if SAVE_M:
+            m_offs = offs_c[:, None] * CHUNK_SIZE + offs_c[None, :]
+            tl.store(m_ptr + bh * stride_m_bh + chunk_idx * stride_m_c + m_offs, M_cast)
         W = tl.dot(M_cast, rhs_w)
         U = tl.dot(M_cast, rhs_u)
 
@@ -82,7 +89,9 @@ try:
         configs=[
             triton.Config({}, num_warps=4, num_stages=1),
             triton.Config({}, num_warps=4, num_stages=2),
+            triton.Config({}, num_warps=4, num_stages=3),
             triton.Config({}, num_warps=8, num_stages=2),
+            triton.Config({}, num_warps=8, num_stages=3),
         ],
         key=["D", "CHUNK_SIZE", "SAVE_CHUNK_STATES"],
     )
@@ -338,6 +347,7 @@ try:
         w_ptr,
         u_ptr,
         g_cum_ptr,
+        m_ptr,
         dw_ptr,
         du_ptr,
         dg_part_ptr,
@@ -349,11 +359,12 @@ try:
         stride_bh_l,
         stride_l,
         stride_g_bh,
+        stride_m_bh,
+        stride_m_c,
         D: tl.constexpr,
         CHUNK_SIZE: tl.constexpr,
-        NUM_SQUARES: tl.constexpr,
     ):
-        """Backward Stage B2: WY adjoint producing dv, final dk, dbeta, and dg (low shared mem)."""
+        """Backward Stage B2: WY adjoint reusing saved M (eliminates 10 tl.dot squaring steps)."""
         c = tl.program_id(0)
         bh = tl.program_id(1)
         offs_c = tl.arange(0, CHUNK_SIZE)
@@ -386,18 +397,15 @@ try:
         G_c = tl.load(gc_base + t_start + offs_c)
         b_c = tl.load(b_base + t_start + offs_c).to(tl.float32)
 
+        m_offs = offs_c[:, None] * CHUNK_SIZE + offs_c[None, :]
+        M_cast = tl.load(m_ptr + bh * stride_m_bh + c * stride_m_c + m_offs)
+
         mask_gt = offs_c[:, None] > offs_c[None, :]
         kk = tl.dot(k_raw, tl.trans(k_raw)).to(tl.float32)
         strict_decay = tl.exp(tl.where(mask_gt, G_c[:, None] - G_c[None, :], -1.0e9))
         A = tl.where(mask_gt, b_c[:, None] * strict_decay * kk, 0.0)
 
-        M = tl.where(offs_c[:, None] == offs_c[None, :], 1.0, 0.0)
-        P = -A
-        for _ in tl.static_range(NUM_SQUARES):
-            M = M + tl.dot(P.to(in_dtype), M.to(in_dtype)).to(tl.float32)
-            P = tl.dot(P.to(in_dtype), P.to(in_dtype)).to(tl.float32)
-
-        MT = tl.trans(M).to(in_dtype)
+        MT = tl.trans(M_cast)
         d_rhs_w = tl.dot(MT, dW_raw).to(tl.float32)
         d_rhs_u = tl.dot(MT, dU_raw).to(tl.float32)
 
@@ -473,6 +481,11 @@ def _triton_chunked_forward(q, k, v, g, beta, chunk_size: int = 64, save_chunk_s
     u_3d = torch.empty((BH, L, D), device=q.device, dtype=q.dtype)
     g_cum = torch.empty((BH, L), device=q.device, dtype=torch.float32)
     o_3d = torch.empty_like(q_3d)
+    m_buf = (
+        torch.empty((BH, num_chunks, chunk_size, chunk_size), device=q.device, dtype=q.dtype)
+        if save_chunk_states
+        else q_3d
+    )
     s_chunk = (
         torch.empty((BH, num_chunks, D, D), device=q.device, dtype=torch.float32)
         if save_chunk_states
@@ -488,12 +501,16 @@ def _triton_chunked_forward(q, k, v, g, beta, chunk_size: int = 64, save_chunk_s
         w_3d,
         u_3d,
         g_cum,
+        m_buf,
         k_3d.stride(0),
         k_3d.stride(1),
         g_2d.stride(0),
+        m_buf.stride(0) if save_chunk_states else 0,
+        m_buf.stride(1) if save_chunk_states else 0,
         D=D,
         CHUNK_SIZE=chunk_size,
         NUM_SQUARES=num_squares,
+        SAVE_M=save_chunk_states,
     )
 
     # Stage 2: Inter-chunk state scan + intra-chunk Tensor-Core output
@@ -516,7 +533,7 @@ def _triton_chunked_forward(q, k, v, g, beta, chunk_size: int = 64, save_chunk_s
         SAVE_CHUNK_STATES=save_chunk_states,
     )
     if save_chunk_states:
-        return o_3d.view_as(q), w_3d, u_3d, g_cum, s_chunk, chunk_size
+        return o_3d.view_as(q), w_3d, u_3d, g_cum, s_chunk, m_buf, chunk_size
     return o_3d.view_as(q)
 
 
@@ -532,21 +549,20 @@ class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, q, k, v, g, beta):
         cs = 16 if q.dtype == torch.float32 else 32
-        o, w_3d, u_3d, g_cum, s_chunk, chunk_size = _triton_chunked_forward(
+        o, w_3d, u_3d, g_cum, s_chunk, m_buf, chunk_size = _triton_chunked_forward(
             q, k, v, g, beta, chunk_size=cs, save_chunk_states=True
         )
-        ctx.save_for_backward(q, k, v, g, beta, w_3d, u_3d, g_cum, s_chunk)
+        ctx.save_for_backward(q, k, v, g, beta, w_3d, u_3d, g_cum, s_chunk, m_buf)
         ctx.chunk_size = chunk_size
         return o
 
     @staticmethod
     def backward(ctx, do):
-        q, k, v, g, beta, w_3d, u_3d, g_cum, s_chunk = ctx.saved_tensors
+        q, k, v, g, beta, w_3d, u_3d, g_cum, s_chunk, m_buf = ctx.saved_tensors
         B, H, L, D = q.shape
         BH = B * H
         cs = ctx.chunk_size
         num_chunks = L // cs
-        num_squares = 6 if cs == 64 else (5 if cs == 32 else 4)
 
         q_3d = q.contiguous().view(BH, L, D)
         k_3d = k.contiguous().view(BH, L, D)
@@ -613,6 +629,7 @@ class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
             w_3d,
             u_3d,
             g_cum,
+            m_buf,
             dw_3d,
             du_3d,
             dg_part,
@@ -624,9 +641,10 @@ class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
             k_3d.stride(0),
             k_3d.stride(1),
             g_cum.stride(0),
+            m_buf.stride(0),
+            m_buf.stride(1),
             D=D,
             CHUNK_SIZE=cs,
-            NUM_SQUARES=num_squares,
         )
         return (
             dq_3d.view_as(q),
