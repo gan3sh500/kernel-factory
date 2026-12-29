@@ -30,6 +30,8 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 - **Eliminate per-token `O(L · D²)` `s_hist` buffers in recurrent backward**: A 537 MB `s_hist` at `L=2048` costs >1 GB of HBM traffic (~4.2 ms on L4). Save only per-chunk states (`O(L/C · D²)`) and use algebraic chunked adjoints (never divide by `1 - beta * ||k||²` to invert states).
 - **Split heavy backward kernels + add `num_stages=3` for forward**: Splitting a >100 KB shared-memory backward into 2 lean kernels keeps it safe on L4 (99 KB) and T4 (64 KB), while `num_stages=3` pipelining on forward boosted 32K inference by ~14% (to 1.20x faster than `fla`).
 - **Avoid exact clamp/ReLU kink points in `fp16`/`bf16` backward tests**: Over millions of `fp16`/`bf16` elements, random inputs hit exact clamp boundaries (e.g., `±7.0`) where the subgradient is non-unique (`<=` vs `<`). Nudge exact boundary values off the kink in `verify.py` so tests validate real numerical accuracy.
+- **L2-swizzled 1D block ordering (`GROUP_M=8`) + `128×64` tiles for GEMMs / symmetric Gram**: For large matmuls (`X @ X^T`, Grouped-GEMM), swizzle 1D `pid` into `GROUP_M=8` groups and include `BLOCK_M=128, BLOCK_K=64, num_stages=3` (alongside a `num_stages=1` safe fallback) + ping-pong `out=` buffers in iterative loops to eliminate per-step allocations.
+- **Dedicated single-load GEMV path for small-batch quantized decode (`M <= 4`)**: On W4A16/quantized matmuls, `tl.dot` wastes 15/16 of a `16×64` tile at `M=1`. Dispatch `M <= 4` to a single-byte-load register-unpack GEMV kernel (jumped `B=1` from 31.6x → **82.2x**), and keep Tensor Core `tl.dot` for `M > 4`.
 
 ## 4. Recorded Kernel Benchmarks
 | Kernel | GPU | Dtype | Shape | Cold-HBM Inference | Bandwidth (% Peak) | Training (fwd+bwd) | Notes |

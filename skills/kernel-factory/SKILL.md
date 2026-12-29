@@ -36,8 +36,13 @@ This creates:
 - `verify.py` (accuracy harness emitting JSON)
 - `bench.py` (latency benchmark harness emitting JSON)
 
-### 3. Implement Reference & 3 Kernel Modes
-Always prepare **3 versions** of every kernel so it works across all Hugging Face `kernels` modes:
+### 3. Implement Reference & 3 Kernel Modes (First-Draft Roofline Quality)
+Always prepare **3 versions** of every kernel so it works across all Hugging Face `kernels` modes, and **apply every applicable optimization from `LEARNINGS.md` Section 3 on the very first draft** (do not start with a naive un-tuned kernel):
+- L2-swizzled `GROUP_M=8` + `128×64, num_stages=3` tiles for GEMMs (with `num_stages=1` safe fallback).
+- Dedicated single-load GEMV path for `M <= 4` on quantized/decode matmuls; Tensor Core `tl.dot` for `M > 4`.
+- `ROWS_PER_BLOCK` grid coarsening + register-accumulated `dw` + `reset_to_zero=[...]` on variable-grid partial buffers.
+- `eviction_policy="evict_first"` on streaming tensors and `SAVE_STATS: tl.constexpr` so Inference skips backward writes.
+
 1. **Inference (`Mode.INFERENCE`)**: Forward-only kernel (do not write backward state to HBM).
 2. **Training (`Mode.TRAINING`)**: Forward + fused backward via `torch.autograd.Function`.
 3. **Compile (`Mode.TORCH_COMPILE`)**: `torch.library.custom_op` + `register_fake` wrapper so `torch.compile(fullgraph=True)` has zero graph breaks.
