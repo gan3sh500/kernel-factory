@@ -42,6 +42,10 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 | `fused_qk_norm_rope` | L4 | bf16 | `4 × 512, 32q/8k × 128` | **0.220 ms (11.1x)** | 190.5 GB/s (63.5%) | **1.011 ms (8.2x)** | Decode 13.3x (6.1 µs); bf16 dqw needs ULP-aware tol |
 | `gated_delta_net` | L4 | bf16 | `4 × 8 × 512 × 64` | **0.605 ms (269.2x)** | — | **2.406 ms (361.8x)** | SRAM-resident state `S` + init/final state; zero-bug |
 | `fused_gated_attn_norm` | L4 | bf16 | `4 × 512 × 4096` | **0.225 ms (8.9x)** | **223.5 GB/s (74.5%)** | **0.658 ms (10.5x)** | Zero-bug first run; hit 74.5% L4 peak immediately |
-| `fused_softcap_attention` | L4 | bf16 | `2 × 16 × 2048 × 128` | **1.084 ms (36.0x)** | 31.7 TFLOP/s | **5.398 ms (17.5x)** | Compile 43.7x (`0.893 ms`); Gemma-4 softcap |
-| `fused_block_sparse_attention` | L4 | bf16 | `2 × 16 × 4096 × 64` | **0.349 ms (298.1x)** | — | **6.535 ms (39.1x)** | Compile 304.4x; 87.5% sparse DSA/QSA |
-| `fused_chunked_gated_delta_net` | L4 | bf16 | `4 × 8 × 2048 × 64` | **0.318 ms (2166x)** | — | — | `CHUNK_SIZE=64` + bf16 Tensor Cores: **1.29x faster than FLA (`0.411 ms`)** |
+| `fused_softcap_attention` | L4 | bf16 | `2 × 16 × 2048 × 128` | **0.995 ms (39.2x)** | 34.5 TFLOP/s | **5.002 ms (18.9x)** | Compile 44.3x (`0.881 ms`); Gemma-4 softcap |
+| `fused_block_sparse_attention` | L4 | bf16 | `2 × 16 × 4096 × 64` | **0.348 ms (299.3x)** | — | **6.433 ms (39.8x)** | Compile 305.6x (`0.341 ms`); 87.5% sparse DSA/QSA |
+| `fused_sliding_window_attention` | L4 | bf16 | `2 × 16 × 4096 × 128` (`W=512`) | **1.105 ms (92.4x)** | — | **6.912 ms (37.7x)** | Compile 108.8x (`0.938 ms`); Gemma-4 / gpt-oss-20b |
+| `fused_window_attention_2d` | L4 | bf16 | `4 × 64 × 64`, `8h × 64`, `win=8` | **0.327 ms (8.0x)** | — | **1.057 ms (6.6x)** | SAM 2 / Florence-2; **1.40x E2E** on 12-block ViT |
+| `fused_adaln_zero` | L4 | bf16 | `2 × 4096 × 3072` | **0.429 ms (9.1x)** | **78.2% L4 peak** | **1.619 ms (5.8x)** | DiT / Qwen-Image-2.1 / LTX-2.5; compile 9.1x |
+| `fused_mrope_3d` | L4 | bf16 | `1 × 4096`, `32q/8k × 128` | **0.410 ms (9.0x)** | **68.3% L4 peak** | **1.532 ms (6.5x)** | Qwen4-VL / LTX-2.5 3D RoPE; compile 8.9x |
+| `fused_chunked_gated_delta_net` | L4 | bf16 | `4 × 8 × 2048 × 64` | **0.318 ms (2166x)** | — | **0.543 ms (2.6x vs FLA)** | `CHUNK_SIZE=64` + bf16 Tensor Cores: **1.29x faster than FLA (`0.411 ms`)** infer; 1.20x at 32K infer; 0.99x at 32K train |
