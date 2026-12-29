@@ -1,0 +1,6 @@
+[general]
+name = "fused_3d_window_attention"
+universal = true
+
+[torch]
+universal = true
