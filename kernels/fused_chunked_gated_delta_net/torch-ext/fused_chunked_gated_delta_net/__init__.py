@@ -458,7 +458,7 @@ def _triton_chunked_forward(q, k, v, g, beta, chunk_size: int = 64, save_chunk_s
     assert L % chunk_size == 0, f"L ({L}) must be divisible by chunk_size ({chunk_size})"
     BH = B * H
     num_chunks = L // chunk_size
-    num_squares = 6 if chunk_size == 64 else 5
+    num_squares = 6 if chunk_size == 64 else (5 if chunk_size == 32 else 4)
 
     q_3d = q.contiguous().view(BH, L, D)
     k_3d = k.contiguous().view(BH, L, D)
@@ -529,9 +529,9 @@ def fused_chunked_gated_delta_net_inference(q, k, v, g, beta):
 class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, q, k, v, g, beta):
-        # chunk_size=32 fits <55KB shared mem on all GPUs (T4/L4/A100/H100) with zero s_hist
+        cs = 16 if q.dtype == torch.float32 else 32
         o, w_3d, u_3d, g_cum, s_chunk, chunk_size = _triton_chunked_forward(
-            q, k, v, g, beta, chunk_size=32, save_chunk_states=True
+            q, k, v, g, beta, chunk_size=cs, save_chunk_states=True
         )
         ctx.save_for_backward(q, k, v, g, beta, w_3d, u_3d, g_cum, s_chunk)
         ctx.chunk_size = chunk_size
@@ -544,7 +544,7 @@ class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
         BH = B * H
         cs = ctx.chunk_size
         num_chunks = L // cs
-        num_squares = 6 if cs == 64 else 5
+        num_squares = 6 if cs == 64 else (5 if cs == 32 else 4)
 
         q_3d = q.contiguous().view(BH, L, D)
         k_3d = k.contiguous().view(BH, L, D)
