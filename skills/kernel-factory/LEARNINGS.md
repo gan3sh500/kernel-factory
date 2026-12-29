@@ -25,6 +25,7 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 - **Streaming eviction hints**: For large streaming tensors (`x`, `gate`) that are read once, use `eviction_policy="evict_first"` so they don't evict reused `weight` tensors from L2.
 - **Avoid full-tensor `dw_partial` in backward**: Writing a `(n_rows, hidden_size)` fp32 `dw_partial` tensor to HBM and reducing it in a second kernel adds a huge HBM round-trip. Instead, accumulate `dw` in registers across `ROWS_PER_BLOCK` (or a persistent grid of `num_sms` blocks) and reduce only `(num_blocks, hidden_size)`.
 - **Triton autotune + variable-grid partial buffers**: When autotuning `ROWS_PER_BLOCK` with a shared partial-reduction buffer (`dw_partial_ptr`), **always pass `reset_to_zero=["dw_partial_ptr"]`** to `@triton.autotune` — otherwise a smaller `ROWS_PER_BLOCK` trial leaves stale values in higher row indices that corrupt `dw_partial.sum(dim=0)` when a larger `ROWS_PER_BLOCK` wins.
+- **Use native `bf16`/`fp16` Tensor Core `tl.dot` (not `fp32` TF32) + `CHUNK_SIZE=64`**: On Ada/Ampere (L4), `bf16` Tensor Cores are 4x faster than TF32 (121 vs 30 TFLOP/s). Cast `tl.dot` inputs to `in_dtype` (`bf16`/`fp16`), accumulate in `fp32`, and store intermediate tensors (`W`, `U`) in `in_dtype` to halve HBM traffic.
 
 ## 4. Recorded Kernel Benchmarks
 | Kernel | GPU | Dtype | Shape | Cold-HBM Inference | Bandwidth (% Peak) | Training (fwd+bwd) | Notes |
