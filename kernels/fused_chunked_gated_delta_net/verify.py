@@ -60,6 +60,13 @@ def main() -> int:
 
         bwd_atol = 1e-1 if dtype == torch.bfloat16 else (5e-2 if dtype == torch.float16 else 5e-3)
         bwd_rtol = 5e-2 if dtype in (torch.float16, torch.bfloat16) else 5e-3
+        bwd_diffs = {
+            "dq": float((q_t.grad - q_r.grad).abs().max().item()),
+            "dk": float((k_t.grad - k_r.grad).abs().max().item()),
+            "dv": float((v_t.grad - v_r.grad).abs().max().item()),
+            "dg": float((g_t.grad - g_r.grad).abs().max().item()),
+            "dbeta": float((b_t.grad - b_r.grad).abs().max().item()),
+        }
         tr_pass = (
             bool(torch.allclose(q_t.grad, q_r.grad, atol=bwd_atol, rtol=bwd_rtol))
             and bool(torch.allclose(k_t.grad, k_r.grad, atol=bwd_atol, rtol=bwd_rtol))
@@ -81,7 +88,7 @@ def main() -> int:
 
         passed = inf_pass and tr_pass and comp_pass
         all_passed = all_passed and passed
-        results.append({**tc, "inference_passed": inf_pass, "training_passed": tr_pass, "compile_passed": comp_pass, "compile_mode": comp_mode, "passed": passed})
+        results.append({**tc, "inference_passed": inf_pass, "training_passed": tr_pass, "bwd_max_diffs": bwd_diffs, "compile_passed": comp_pass, "compile_mode": comp_mode, "passed": passed})
 
     print(json.dumps({"op": "fused_chunked_gated_delta_net", "device": device, "all_passed": all_passed, "cases": results}, indent=2))
     return 0 if all_passed else 1
