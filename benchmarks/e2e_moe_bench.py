@@ -88,7 +88,7 @@ class MoEBlock(nn.Module):
             fn_u = fused_moe_permute_training if self.training else fused_moe_permute_inference
             fn_res = fused_ergo_gated_residual_training if self.training else fused_ergo_gated_residual_inference
 
-            topk_w, topk_ids = fn_r(logits, self.router_bias, 8, 4, self.top_k, 1.0)
+            topk_ids, topk_w = fn_r(logits, self.router_bias, self.top_k, 8, 4, 1.0)
             flat_ids = topk_ids.reshape(-1)
             sorted_pos = torch.argsort(flat_ids, stable=True)
             inv_perm = torch.empty_like(sorted_pos)
