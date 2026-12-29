@@ -16,15 +16,16 @@ All kernels are verified across **Inference**, **Training (fwd+bwd)**, and **`to
 
 | Kernel | Workload | Eager PyTorch | Inference | Compile (`fullgraph`) | Training (fwd+bwd) |
 | :--- | :--- | ---: | ---: | ---: | ---: |
-| `fused_chunked_gated_delta_net` | Prefill `4 × 8 × 2048 × 64` (Qwen3.5 / Qwen4, **1.29x faster than FLA**) | 689.77 ms | **0.318 ms (2166x)** | **0.318 ms (2166x)** | — |
-| `fused_chunked_gated_delta_net` | Prefill `4 × 8 × 512 × 64` (Qwen3.5 / Qwen4, **1.06x faster than FLA**) | 170.39 ms | **0.108 ms (1585x)** | **0.108 ms (1585x)** | — |
+| `fused_chunked_gated_delta_net` | Prefill `4 × 8 × 2048 × 64` (Qwen3.5 / Qwen4, **1.29x faster than FLA**) | 689.77 ms | **0.318 ms (2166x)** | **0.318 ms (2166x)** | **0.543 ms (2.6x vs FLA)** |
 | `fused_block_sparse_attention` | `2 × 16 × 4096 × 64`, 87.5% sparse (DeepSeek-V3.2 / Qwen4) | 104.20 ms | **0.348 ms (299.3x)** | **0.341 ms (305.6x)** | **6.433 ms (39.8x)** |
-| `fused_block_sparse_attention` | `2 × 16 × 2048 × 64`, 75% sparse (DeepSeek-V3.2 / Qwen4) | 26.64 ms | **0.187 ms (142.1x)** | **0.185 ms (143.7x)** | **2.723 ms (23.9x)** |
+| `fused_sliding_window_attention` | `2 × 16 × 4096 × 128`, `W=512` (Gemma-4 / gpt-oss-20b) | 102.05 ms | **1.105 ms (92.4x)** | **0.938 ms (108.8x)** | **6.912 ms (37.7x)** |
 | `fused_softcap_attention` | `2 × 16 × 2048 × 128`, cap=50 (Gemma-4, 34.5 TFLOP/s) | 38.99 ms | **0.995 ms (39.2x)** | **0.881 ms (44.3x)** | **5.002 ms (18.9x)** |
 | `gated_delta_net` | Recurrent `4 × 8 × 512 × 64` (Qwen3.5 / Qwen4) | 162.94 ms | **0.605 ms (269.2x)** | **0.604 ms (269.7x)** | **2.406 ms (361.8x)** |
-| `fused_gated_attn_norm` | Prefill `4 × 512 × 4096` (Qwen3.5, 74.5% L4 peak) | 2.013 ms | **0.225 ms (8.9x)** | **0.223 ms (9.0x)** | **0.658 ms (10.5x)** |
+| `fused_adaln_zero` | DiT `2 × 4096 × 3072` (Qwen-Image-2.1 / LTX-2.5, **78.2% L4 peak**) | 3.908 ms | **0.429 ms (9.1x)** | **0.428 ms (9.1x)** | **1.619 ms (5.8x)** |
+| `fused_mrope_3d` | VLM/Video `1 × 4096`, `32q/8k × 128` (Qwen4-VL / LTX-2.5) | 3.672 ms | **0.410 ms (9.0x)** | **0.411 ms (8.9x)** | **1.532 ms (6.5x)** |
+| `fused_gated_attn_norm` | Prefill `4 × 512 × 4096` (Qwen3.5, **74.5% L4 peak**) | 2.013 ms | **0.225 ms (8.9x)** | **0.223 ms (9.0x)** | **0.658 ms (10.5x)** |
 | `fused_qk_norm_rope` | Prefill `4 × 512`, GQA `32q/8k × 128` (Qwen3) | 2.449 ms | **0.220 ms (11.1x)** | **0.221 ms (11.1x)** | **1.011 ms (8.2x)** |
-| `fused_grouped_topk_router` | Prefill `4096 × 256e, k=8` (DeepSeek-V3) | 0.420 ms | **0.026 ms (16.4x)** | **0.027 ms (15.8x)** | **0.043 ms (10.7x)** |
+| `fused_grouped_topk_router` | Prefill `4096 × 256e, k=8` (DeepSeek-V3 / Nemotron-3) | 0.420 ms | **0.026 ms (16.4x)** | **0.027 ms (15.8x)** | **0.043 ms (10.7x)** |
 | `mamba_rms_norm_gated` | `(4, 512, 4096)`, `g=512` | 1.784 ms | **0.252 ms (7.1x)** | **0.254 ms (7.0x)** | **0.670 ms (9.9x)** |
 
 ## Quickstart
