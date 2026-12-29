@@ -1,0 +1,30 @@
+# Kernel Factory — Engineering Learnings
+
+This file is a living knowledge base updated after every kernel benchmark and verification run.
+**Agents MUST read this file before writing a new kernel, and append new verified findings after benchmarking.**
+
+---
+
+## 1. Benchmarking & Roofline Hygiene
+- **Always flush L2 cache between timed iterations**: Modern GPUs have huge L2 caches (L4: 48 MB, A100: 40 MB, H100: 50 MB, L40S/G4: 96 MB). Without a 256 MB L2 flush between CUDA events, ~50 MB tensors stay hot in L2 and report misleading >100% HBM bandwidth (e.g., L4 reported 814 GB/s / 271% of its 300 GB/s DRAM peak before flushing, vs. 196.6 GB/s / 65.5% cold-HBM after flushing).
+- **Use median of per-iteration CUDA events** (excluding the flush) to eliminate OS/driver jitter.
+- **Always log GPU clocks, power draw, and temperature** before and after benchmarking (`nvidia-smi --query-gpu=clocks.sm,clocks.mem,power.draw,power.limit,temperature.gpu`). Low-TDP GPUs (T4: 70W, L4: 72W) can hit their power limit under sustained load.
+
+## 2. Hardware & `torch.compile` Quirks
+- **T4 (`sm_75`) & `bfloat16` compilation**: `torch.cuda.is_bf16_supported()` returns `True` on T4 (emulated bf16), but TorchInductor skips `bfloat16` frames and raises `RuntimeError` under `fullgraph=True`. Always gate `fullgraph=True` `bfloat16` tests on **`torch.cuda.get_device_capability()[0] >= 8`** (Ampere+: A100, L4, G4, H100).
+- **Always ship 3 modes per kernel**:
+  1. `Mode.INFERENCE` (forward-only, never writes backward state like `rstd` to HBM).
+  2. `Mode.TRAINING` (`torch.autograd.Function` with fused backward).
+  3. `Mode.TORCH_COMPILE` (`torch.library.custom_op` + `register_fake`, zero graph breaks).
+
+## 3. High-Impact Triton Optimization Patterns (Targeting 80–90% Peak)
+- **Autotune `num_warps` and `num_stages`**: Default `num_warps=4` is often suboptimal for small `BLOCK_SIZE` (e.g. 256–512). Autotune `num_warps` ∈ `{1, 2, 4, 8}` and `num_stages` ∈ `{2, 3}` keyed on shape/flags.
+- **Multi-row / persistent grid coarsening (`ROWS_PER_BLOCK`)**: Launching 16k+ tiny blocks (1 group per block) incurs scheduling overhead and reloads 1D weights (`weight`) from memory on every row. Processing 4–8 rows per program loads `weight` **once into registers** and amortizes launch overhead.
+- **Streaming eviction hints**: For large streaming tensors (`x`, `gate`) that are read once, use `eviction_policy="evict_first"` so they don't evict reused `weight` tensors from L2.
+- **Avoid full-tensor `dw_partial` in backward**: Writing a `(n_rows, hidden_size)` fp32 `dw_partial` tensor to HBM and reducing it in a second kernel adds a huge HBM round-trip. Instead, accumulate `dw` in registers across `ROWS_PER_BLOCK` (or a persistent grid of `num_sms` blocks) and reduce only `(num_blocks, hidden_size)`.
+
+## 4. Recorded Kernel Benchmarks
+| Kernel | GPU | Dtype | Shape | Cold-HBM Inference | Bandwidth (% Peak) | Training (fwd+bwd) | Notes |
+| :--- | :--- | :--- | :--- | ---: | ---: | ---: | :--- |
+| `mamba_rms_norm_gated` | T4 | fp16 | `(4, 512, 4096)` | 0.2005 ms (12.1x) | 251.0 GB/s (78.4%) | 0.889 ms (8.6x) | Pre-flush (4 MB L2) |
+| `mamba_rms_norm_gated` | L4 | fp16 | `(4, 512, 4096)` | 0.2560 ms (7.0x) | 196.6 GB/s (65.5%) | 0.887 ms (7.5x) | Cold-HBM (256 MB L2 flush), 71.4W/72W |

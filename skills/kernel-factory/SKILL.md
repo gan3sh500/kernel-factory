@@ -7,6 +7,10 @@ description: Identify missing Hugging Face kernel operations in popular/new mode
 
 Use the `kf` CLI (installed from `kernel-factory`) to discover missing Hugging Face kernels, implement and optimize them, and publish verified kernels to the Hub.
 
+> **IMPORTANT — Self-Improvement Rule:**
+> 1. **Before writing any kernel**, read `skills/kernel-factory/LEARNINGS.md` to apply all proven optimization patterns, roofline rules, and hardware quirks.
+> 2. **After verifying & benchmarking**, append any new findings (roofline numbers, winning configs, hardware gotchas, failed ideas) to `skills/kernel-factory/LEARNINGS.md` so future kernels improve from past experience.
+
 ## Workflow
 
 ### 1. Discover Missing Operations
