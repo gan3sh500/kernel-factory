@@ -23,6 +23,7 @@ All kernels are verified across **Inference**, **Training (fwd+bwd)**, and **`to
 | `gated_delta_net` | Recurrent `4 × 8 × 512 × 64` (Qwen3.5 / Qwen4) | 162.94 ms | **0.605 ms (269.2x)** | **0.604 ms (269.7x)** | **2.406 ms (361.8x)** |
 | `fused_adaln_zero` | DiT `2 × 4096 × 3072` (Qwen-Image-2.1 / LTX-2.5, **78.2% L4 peak**) | 3.908 ms | **0.429 ms (9.1x)** | **0.428 ms (9.1x)** | **1.619 ms (5.8x)** |
 | `fused_mrope_3d` | VLM/Video `1 × 4096`, `32q/8k × 128` (Qwen4-VL / LTX-2.5) | 3.672 ms | **0.410 ms (9.0x)** | **0.411 ms (8.9x)** | **1.532 ms (6.5x)** |
+| `fused_window_attention_2d` | SAM 2 / Florence-2 `4 × 64 × 64`, `8h × 64`, `win=8` (**1.40x E2E ViT**) | 2.620 ms | **0.327 ms (8.0x)** | **0.328 ms (8.0x)** | **1.057 ms (6.6x)** |
 | `fused_gated_attn_norm` | Prefill `4 × 512 × 4096` (Qwen3.5, **74.5% L4 peak**) | 2.013 ms | **0.225 ms (8.9x)** | **0.223 ms (9.0x)** | **0.658 ms (10.5x)** |
 | `fused_qk_norm_rope` | Prefill `4 × 512`, GQA `32q/8k × 128` (Qwen3) | 2.449 ms | **0.220 ms (11.1x)** | **0.221 ms (11.1x)** | **1.011 ms (8.2x)** |
 | `fused_grouped_topk_router` | Prefill `4096 × 256e, k=8` (DeepSeek-V3 / Nemotron-3) | 0.420 ms | **0.026 ms (16.4x)** | **0.027 ms (15.8x)** | **0.043 ms (10.7x)** |
