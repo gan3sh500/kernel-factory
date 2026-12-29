@@ -49,8 +49,24 @@ def main() -> int:
         inf_o = fused_chunked_gated_delta_net_inference(q, k, v, g, beta)
         inf_pass = bool(torch.allclose(inf_o, ref_o, atol=atol, rtol=rtol))
 
-        tr_o = fused_chunked_gated_delta_net_training(q, k, v, g, beta)
-        tr_pass = bool(torch.allclose(tr_o, ref_o, atol=atol, rtol=rtol))
+        q_r, k_r, v_r = q.clone().requires_grad_(True), k.clone().requires_grad_(True), v.clone().requires_grad_(True)
+        g_r, b_r = g.clone().requires_grad_(True), beta.clone().requires_grad_(True)
+        do = torch.randn_like(q) * 0.5
+        (reference_forward(q_r, k_r, v_r, g_r, b_r) * do).sum().backward()
+
+        q_t, k_t, v_t = q.clone().requires_grad_(True), k.clone().requires_grad_(True), v.clone().requires_grad_(True)
+        g_t, b_t = g.clone().requires_grad_(True), beta.clone().requires_grad_(True)
+        (fused_chunked_gated_delta_net_training(q_t, k_t, v_t, g_t, b_t) * do).sum().backward()
+
+        bwd_atol = 1e-1 if dtype == torch.bfloat16 else (5e-2 if dtype == torch.float16 else 5e-3)
+        bwd_rtol = 5e-2 if dtype in (torch.float16, torch.bfloat16) else 5e-3
+        tr_pass = (
+            bool(torch.allclose(q_t.grad, q_r.grad, atol=bwd_atol, rtol=bwd_rtol))
+            and bool(torch.allclose(k_t.grad, k_r.grad, atol=bwd_atol, rtol=bwd_rtol))
+            and bool(torch.allclose(v_t.grad, v_r.grad, atol=bwd_atol, rtol=bwd_rtol))
+            and bool(torch.allclose(g_t.grad, g_r.grad, atol=bwd_atol, rtol=bwd_rtol))
+            and bool(torch.allclose(b_t.grad, b_r.grad, atol=bwd_atol, rtol=bwd_rtol))
+        )
 
         bf16_ok = (dtype != torch.bfloat16) or (
             device == "cuda" and torch.cuda.get_device_capability()[0] >= 8
