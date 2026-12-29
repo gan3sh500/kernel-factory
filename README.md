@@ -28,6 +28,9 @@ All kernels are verified across **Inference**, **Training (fwd+bwd)**, and **`to
 | `fused_qk_norm_rope` | Prefill `4 × 512`, GQA `32q/8k × 128` (Qwen3) | 2.449 ms | **0.220 ms (11.1x)** | **0.221 ms (11.1x)** | **1.011 ms (8.2x)** |
 | `fused_grouped_topk_router` | Prefill `4096 × 256e, k=8` (DeepSeek-V3 / Nemotron-3) | 0.420 ms | **0.026 ms (16.4x)** | **0.027 ms (15.8x)** | **0.043 ms (10.7x)** |
 | `fused_clamped_swiglu` | MoE `2 × 2048 × 8192` (gpt-oss-20b / 120b, **79.1% L4 peak**) | 11.846 ms | **0.848 ms (14.0x)** | **0.846 ms (14.0x)** | **2.290 ms (13.5x)** |
+| `fused_snake_activation` | Audio `1 × 256 × 65536` / `512 × 16384` (DAC / BigVGAN) | 4.080 / 1.472 ms | **0.324 ms (12.6x)** / **0.180 ms (8.2x)** | **0.325 ms (12.6x)** / **0.180 ms (8.2x)** | **0.757 ms (19.6x)** / **0.412 ms (15.5x)** |
+| `fused_moe_permute` | MoE `4096 × 4096, K=8` (DeepSeek-V3 / Qwen3-MoE, **82.0% L4 peak**) | 13.137 ms | **1.228 ms (10.7x)** | **1.230 ms (10.7x)** | **3.685 ms (8.3x)** |
+| `fused_group_norm_silu_3d` | Video VAE `1×128×16×128×128` / `256×8×64×64` (LTX-2.5 / Wan2.1, **91% peak**) | 4.812 / 0.800 ms | **0.932 ms (5.2x)** / **0.184 ms (4.3x)** | **0.932 ms (5.2x)** / **0.184 ms (4.3x)** | **2.322 ms (4.7x)** / **0.452 ms (4.7x)** |
 | `fused_group_norm_silu` | VAE `1 × 256 × 256 × 256` (FLUX / SD3.5 / Wan2.1 / LTX-2.5) | 2.340 ms | **0.597 ms (3.9x)** | **0.597 ms (3.9x)** | **1.935 ms (2.8x)** |
 | `fused_mla_qk_rope` | MLA Decode `1 × 1 × 32 × (128+64)` / Prefill `L=2048` (DeepSeek-V3) | 0.047 / 0.832 ms | **0.007 ms (6.6x)** / **0.468 ms (1.8x)** | **0.007 ms (6.6x)** / **0.468 ms (1.8x)** | **0.034 ms (11.1x)** / **1.877 ms (1.4x)** |
 | `mamba_rms_norm_gated` | `(4, 512, 4096)`, `g=512` | 1.784 ms | **0.252 ms (7.1x)** | **0.254 ms (7.0x)** | **0.670 ms (9.9x)** |
