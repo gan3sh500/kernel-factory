@@ -11,10 +11,12 @@ try:
 
     @triton.autotune(
         configs=[
-            triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 32}, num_warps=4, num_stages=1),
+            triton.Config({"BLOCK_M": 16, "BLOCK_N": 64, "BLOCK_K": 32}, num_warps=4, num_stages=1),
+            triton.Config({"BLOCK_M": 16, "BLOCK_N": 128, "BLOCK_K": 64}, num_warps=4, num_stages=3),
+            triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=3),
+            triton.Config({"BLOCK_M": 32, "BLOCK_N": 128, "BLOCK_K": 64}, num_warps=4, num_stages=3),
             triton.Config({"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 32}, num_warps=4, num_stages=2),
-            triton.Config({"BLOCK_M": 64, "BLOCK_N": 128, "BLOCK_K": 32}, num_warps=4, num_stages=2),
-            triton.Config({"BLOCK_M": 64, "BLOCK_N": 128, "BLOCK_K": 64}, num_warps=8, num_stages=2),
+            triton.Config({"BLOCK_M": 64, "BLOCK_N": 128, "BLOCK_K": 64}, num_warps=8, num_stages=3),
         ],
         key=["K", "N", "E"],
     )
@@ -62,11 +64,12 @@ try:
                 mask=mask_m[:, None] & mask_k[None, :],
                 other=0.0,
             )
-            # Load W[e, n, k] transposed to [K, N]
+            # Load W[e, n, k] transposed to [K, N] with evict_first so weights don't thrash L2
             w = tl.load(
                 w_e + offs_n[None, :] * stride_wn + offs_k[:, None],
                 mask=mask_n[None, :] & mask_k[:, None],
                 other=0.0,
+                eviction_policy="evict_first",
             )
             acc += tl.dot(x, w)
 

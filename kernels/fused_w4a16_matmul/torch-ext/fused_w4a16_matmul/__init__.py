@@ -11,10 +11,76 @@ try:
 
     @triton.autotune(
         configs=[
+            triton.Config({"BLOCK_N": 32, "BLOCK_KB": 128}, num_warps=4, num_stages=1),
+            triton.Config({"BLOCK_N": 64, "BLOCK_KB": 128}, num_warps=4, num_stages=2),
+            triton.Config({"BLOCK_N": 64, "BLOCK_KB": 256}, num_warps=8, num_stages=2),
+            triton.Config({"BLOCK_N": 128, "BLOCK_KB": 128}, num_warps=8, num_stages=3),
+        ],
+        key=["M", "N", "K", "GROUP_SIZE"],
+    )
+    @triton.jit
+    def _w4a16_decode_fwd_kernel(
+        x_ptr,
+        qw_ptr,
+        s_ptr,
+        out_ptr,
+        M,
+        N,
+        K,
+        stride_xm,
+        stride_qwn,
+        stride_sn,
+        stride_om,
+        GROUP_SIZE: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+        BLOCK_KB: tl.constexpr,
+    ):
+        # Single-load byte-unpacking kernel for decode / small-batch (M <= 16)
+        pid_m = tl.program_id(0)
+        pid_n = tl.program_id(1)
+
+        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+        mask_n = offs_n < N
+        half_K = K // 2
+        half_G = GROUP_SIZE // 2
+
+        acc = tl.zeros((BLOCK_N,), dtype=tl.float32)
+        x_row = x_ptr + pid_m * stride_xm
+
+        for kb_start in range(0, half_K, BLOCK_KB):
+            offs_kb = kb_start + tl.arange(0, BLOCK_KB)
+            mask_kb = offs_kb < half_K
+
+            # Load each packed uint8 byte ONCE and unpack both nibbles in registers
+            qw_byte = tl.load(
+                qw_ptr + offs_n[:, None] * stride_qwn + offs_kb[None, :],
+                mask=mask_n[:, None] & mask_kb[None, :],
+                other=0,
+                eviction_policy="evict_first",
+            )
+            q_lo = ((qw_byte & 0xF).to(tl.int32) - 8).to(tl.float32)
+            q_hi = (((qw_byte >> 4) & 0xF).to(tl.int32) - 8).to(tl.float32)
+
+            g_idx = offs_kb // half_G
+            scale = tl.load(
+                s_ptr + offs_n[:, None] * stride_sn + g_idx[None, :],
+                mask=mask_n[:, None] & mask_kb[None, :],
+                other=0.0,
+            ).to(tl.float32)
+
+            x_lo = tl.load(x_row + offs_kb * 2, mask=mask_kb, other=0.0).to(tl.float32)
+            x_hi = tl.load(x_row + offs_kb * 2 + 1, mask=mask_kb, other=0.0).to(tl.float32)
+
+            acc += tl.sum((q_lo * x_lo[None, :] + q_hi * x_hi[None, :]) * scale, axis=1)
+
+        tl.store(out_ptr + pid_m * stride_om + offs_n, acc, mask=mask_n)
+
+    @triton.autotune(
+        configs=[
             triton.Config({"BLOCK_M": 16, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=1),
             triton.Config({"BLOCK_M": 16, "BLOCK_N": 128, "BLOCK_K": 64}, num_warps=4, num_stages=2),
             triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=2),
-            triton.Config({"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=8, num_stages=2),
+            triton.Config({"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=8, num_stages=3),
         ],
         key=["M", "N", "K", "GROUP_SIZE"],
     )
@@ -181,20 +247,36 @@ def fused_w4a16_matmul_inference(
     M, K = x_2d.shape
     N = qw_c.shape[0]
     out = torch.empty((M, N), device=x_c.device, dtype=x_c.dtype)
-    _w4a16_fwd_kernel[lambda meta: (triton.cdiv(M, meta["BLOCK_M"]), triton.cdiv(N, meta["BLOCK_N"]))](
-        x_2d,
-        qw_c,
-        s_c,
-        out,
-        M,
-        N,
-        K,
-        x_2d.stride(0),
-        qw_c.stride(0),
-        s_c.stride(0),
-        out.stride(0),
-        GROUP_SIZE=group_size,
-    )
+    if M <= 16:
+        _w4a16_decode_fwd_kernel[lambda meta: (M, triton.cdiv(N, meta["BLOCK_N"]))](
+            x_2d,
+            qw_c,
+            s_c,
+            out,
+            M,
+            N,
+            K,
+            x_2d.stride(0),
+            qw_c.stride(0),
+            s_c.stride(0),
+            out.stride(0),
+            GROUP_SIZE=group_size,
+        )
+    else:
+        _w4a16_fwd_kernel[lambda meta: (triton.cdiv(M, meta["BLOCK_M"]), triton.cdiv(N, meta["BLOCK_N"]))](
+            x_2d,
+            qw_c,
+            s_c,
+            out,
+            M,
+            N,
+            K,
+            x_2d.stride(0),
+            qw_c.stride(0),
+            s_c.stride(0),
+            out.stride(0),
+            GROUP_SIZE=group_size,
+        )
     return out.view(*orig_shape[:-1], N)
 
 
