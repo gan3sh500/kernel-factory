@@ -236,10 +236,12 @@ try:
         v_ptr,
         g_ptr,
         beta_ptr,
+        w_ptr,
+        u_ptr,
+        g_cum_ptr,
         do_ptr,
         s_chunk_ptr,
         ds_chunk_ptr,
-        s_hist_ptr,
         dq_ptr,
         dk_ptr,
         dv_ptr,
@@ -250,82 +252,136 @@ try:
         stride_g_bh,
         stride_sc_bh,
         stride_sc_c,
-        stride_sh_bh,
-        stride_sh_l,
         D: tl.constexpr,
         CHUNK_SIZE: tl.constexpr,
+        NUM_SQUARES: tl.constexpr,
     ):
-        """Parallel per-chunk exact backward using (S_chunk[c], dS_chunk[c]) without state inversion."""
+        """Zero-s_hist pure Tensor-Core parallel chunked WY backward."""
         c = tl.program_id(0)
         bh = tl.program_id(1)
-        offs = tl.arange(0, D)
-        s_offs = offs[:, None] * D + offs[None, :]
+        offs_c = tl.arange(0, CHUNK_SIZE)
+        offs_d = tl.arange(0, D)
+        s_offs = offs_d[:, None] * D + offs_d[None, :]
         t_start = c * CHUNK_SIZE
 
         q_base = q_ptr + bh * stride_bh_l
         k_base = k_ptr + bh * stride_bh_l
         v_base = v_ptr + bh * stride_bh_l
+        w_base = w_ptr + bh * stride_bh_l
+        u_base = u_ptr + bh * stride_bh_l
         do_base = do_ptr + bh * stride_bh_l
         dq_base = dq_ptr + bh * stride_bh_l
         dk_base = dk_ptr + bh * stride_bh_l
         dv_base = dv_ptr + bh * stride_bh_l
         g_base = g_ptr + bh * stride_g_bh
         b_base = beta_ptr + bh * stride_g_bh
+        gc_base = g_cum_ptr + bh * stride_g_bh
         dg_base = dg_ptr + bh * stride_g_bh
         db_base = dbeta_ptr + bh * stride_g_bh
-        sh_base = s_hist_ptr + bh * stride_sh_bh
 
-        S = tl.load(s_chunk_ptr + bh * stride_sc_bh + c * stride_sc_c + s_offs)
-        dS = tl.load(ds_chunk_ptr + bh * stride_sc_bh + c * stride_sc_c + s_offs)
+        # Load chunk tensors
+        q_raw = tl.load(q_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
+        k_raw = tl.load(k_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
+        v_raw = tl.load(v_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
+        W_raw = tl.load(w_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
+        U_raw = tl.load(u_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
+        do_raw = tl.load(do_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], eviction_policy="evict_first")
+        in_dtype = q_raw.dtype
 
-        # Forward mini-pass over this chunk, saving exact S_prev per step (zero inversion!)
-        for i in range(CHUNK_SIZE):
-            t = t_start + i
-            tl.store(sh_base + t * stride_sh_l + s_offs, S)
-            alpha = tl.exp(tl.load(g_base + t).to(tl.float32))
-            beta = tl.load(b_base + t).to(tl.float32)
-            k_t = tl.load(k_base + t * stride_l + offs).to(tl.float32)
-            v_t = tl.load(v_base + t * stride_l + offs).to(tl.float32)
-            S = alpha * S
-            v_hat = tl.sum(S * k_t[:, None], axis=0)
-            S = S + k_t[:, None] * (beta * (v_t - v_hat))[None, :]
+        G_c = tl.load(gc_base + t_start + offs_c)
+        G_last = tl.load(gc_base + t_start + CHUNK_SIZE - 1)
+        b_c = tl.load(b_base + t_start + offs_c).to(tl.float32)
 
-        # Exact reverse mini-pass over this chunk
-        for step in range(CHUNK_SIZE):
-            t = t_start + CHUNK_SIZE - 1 - step
-            S_prev = tl.load(sh_base + t * stride_sh_l + s_offs).to(tl.float32)
-            alpha = tl.exp(tl.load(g_base + t).to(tl.float32))
-            beta = tl.load(b_base + t).to(tl.float32)
-            k_t = tl.load(k_base + t * stride_l + offs).to(tl.float32)
-            v_t = tl.load(v_base + t * stride_l + offs).to(tl.float32)
-            q_t = tl.load(q_base + t * stride_l + offs).to(tl.float32)
-            do_t = tl.load(do_base + t * stride_l + offs).to(tl.float32)
+        S_c = tl.load(s_chunk_ptr + bh * stride_sc_bh + c * stride_sc_c + s_offs)
+        dS_next = tl.load(ds_chunk_ptr + bh * stride_sc_bh + c * stride_sc_c + s_offs)
+        S_cast = S_c.to(in_dtype)
+        dS_cast = dS_next.to(in_dtype)
 
-            S_decayed = alpha * S_prev
-            v_hat = tl.sum(S_decayed * k_t[:, None], axis=0)
-            err = v_t - v_hat
-            delta = beta * err
-            S_t = S_decayed + k_t[:, None] * delta[None, :]
+        # 1. Recompute U_adj and intra-chunk attention
+        U_adj = U_raw.to(tl.float32) - tl.dot(W_raw, S_cast).to(tl.float32)
+        U_adj_cast = U_adj.to(in_dtype)
 
-            dq_t = tl.sum(S_t * do_t[None, :], axis=1)
-            dS = dS + q_t[:, None] * do_t[None, :]
+        qk = tl.dot(q_raw, tl.trans(k_raw)).to(tl.float32)
+        mask_ge = offs_c[:, None] >= offs_c[None, :]
+        mask_gt = offs_c[:, None] > offs_c[None, :]
+        intra_decay = tl.exp(tl.where(mask_ge, G_c[:, None] - G_c[None, :], -1.0e9))
+        attn = tl.where(mask_ge, qk * intra_decay, 0.0)
 
-            ddelta = tl.sum(dS * k_t[:, None], axis=0)
-            dk_t = tl.sum(dS * delta[None, :], axis=1)
-            dbeta_t = tl.sum(ddelta * err, axis=0)
-            dv_t = beta * ddelta
-            dv_hat = -beta * ddelta
+        # 2. Output & state gradients
+        k_exp = tl.exp(G_last - G_c)[:, None]
+        k_scaled = (k_raw.to(tl.float32) * k_exp).to(in_dtype)
+        dU_adj = tl.dot(tl.trans(attn.to(in_dtype)), do_raw).to(tl.float32) + tl.dot(k_scaled, dS_cast).to(tl.float32)
 
-            dk_t = dk_t + tl.sum(S_decayed * dv_hat[None, :], axis=1)
-            dS_decayed = dS + k_t[:, None] * dv_hat[None, :]
-            dg_t = alpha * tl.sum(dS_decayed * S_prev)
-            dS = alpha * dS_decayed
+        d_q_scaled = tl.dot(do_raw, tl.trans(S_cast)).to(tl.float32)
+        d_attn_raw = tl.where(mask_ge, tl.dot(do_raw, tl.trans(U_adj_cast)).to(tl.float32), 0.0)
+        d_qk = (d_attn_raw * intra_decay).to(in_dtype)
 
-            tl.store(dq_base + t * stride_l + offs, dq_t)
-            tl.store(dk_base + t * stride_l + offs, dk_t)
-            tl.store(dv_base + t * stride_l + offs, dv_t)
-            tl.store(dg_base + t, dg_t)
-            tl.store(db_base + t, dbeta_t)
+        q_exp = tl.exp(G_c)[:, None]
+        dq_c = d_q_scaled * q_exp + tl.dot(d_qk, k_raw).to(tl.float32)
+        tl.store(dq_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], dq_c.to(in_dtype))
+
+        d_k_scaled = tl.dot(U_adj_cast, tl.trans(dS_cast)).to(tl.float32)
+        dk_1 = tl.dot(tl.trans(d_qk), q_raw).to(tl.float32) + d_k_scaled * k_exp
+
+        # 3. Adjoint through WY solve: (I + A) W = rhs_w, (I + A) U = rhs_u
+        dW = -tl.dot(dU_adj.to(in_dtype), tl.trans(S_cast)).to(tl.float32)
+        dU = dU_adj
+
+        kk = tl.dot(k_raw, tl.trans(k_raw)).to(tl.float32)
+        strict_decay = tl.exp(tl.where(mask_gt, G_c[:, None] - G_c[None, :], -1.0e9))
+        A = tl.where(mask_gt, b_c[:, None] * strict_decay * kk, 0.0)
+
+        M = tl.where(offs_c[:, None] == offs_c[None, :], 1.0, 0.0)
+        P = -A
+        for _ in tl.static_range(NUM_SQUARES):
+            M = M + tl.dot(P.to(in_dtype), M.to(in_dtype)).to(tl.float32)
+            P = tl.dot(P.to(in_dtype), P.to(in_dtype)).to(tl.float32)
+
+        MT = tl.trans(M).to(in_dtype)
+        d_rhs_w = tl.dot(MT, dW.to(in_dtype)).to(tl.float32)
+        d_rhs_u = tl.dot(MT, dU.to(in_dtype)).to(tl.float32)
+
+        dA = tl.where(
+            mask_gt,
+            -(tl.dot(d_rhs_w.to(in_dtype), tl.trans(W_raw)).to(tl.float32) + tl.dot(d_rhs_u.to(in_dtype), tl.trans(U_raw)).to(tl.float32)),
+            0.0,
+        )
+
+        # Gradients of v, beta, k from rhs_u, rhs_w, and A
+        dv_c = b_c[:, None] * d_rhs_u
+        tl.store(dv_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], dv_c.to(in_dtype))
+
+        k_f32 = k_raw.to(tl.float32)
+        v_f32 = v_raw.to(tl.float32)
+        q_f32 = q_raw.to(tl.float32)
+
+        dbeta_u = tl.sum(d_rhs_u * v_f32, axis=1)
+        dbeta_w = tl.exp(G_c) * tl.sum(d_rhs_w * k_f32, axis=1)
+        dA_decay = dA * strict_decay
+        dbeta_A = tl.sum(dA_decay * kk, axis=1)
+        dbeta_c = dbeta_u + dbeta_w + dbeta_A
+        tl.store(db_base + t_start + offs_c, dbeta_c.to(in_dtype))
+
+        dk_w = (b_c * tl.exp(G_c))[:, None] * d_rhs_w
+        d_kk = dA_decay * b_c[:, None]
+        dk_A = tl.dot((d_kk + tl.trans(d_kk)).to(in_dtype), k_raw).to(tl.float32)
+        dk_c = dk_1 + dk_w + dk_A
+        tl.store(dk_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], dk_c.to(in_dtype))
+
+        # 4. Total dG_c -> dg_c via reverse cumsum
+        dG_q = tl.sum(d_q_scaled * (q_f32 * q_exp), axis=1)
+        d_attn_weighted = d_attn_raw * attn
+        dG_attn = tl.sum(d_attn_weighted, axis=1) - tl.sum(d_attn_weighted, axis=0)
+        dG_k_elem = tl.sum(d_k_scaled * (k_f32 * k_exp), axis=1)
+        dG_k_last = tl.sum(dG_k_elem, axis=0) + tl.exp(G_last) * tl.sum(dS_next * S_c)
+        dG_w = tl.sum(d_rhs_w * ((b_c * tl.exp(G_c))[:, None] * k_f32), axis=1)
+        dA_A = dA * A
+        dG_A = tl.sum(dA_A, axis=1) - tl.sum(dA_A, axis=0)
+
+        dG_c = dG_q + dG_attn - dG_k_elem + dG_w + dG_A
+        dG_c = tl.where(offs_c == (CHUNK_SIZE - 1), dG_c + dG_k_last, dG_c)
+        dg_c = tl.cumsum(dG_c, axis=0, reverse=True)
+        tl.store(dg_base + t_start + offs_c, dg_c.to(in_dtype))
 
     HAS_TRITON = True
 except ImportError:
@@ -411,7 +467,7 @@ def _triton_chunked_forward(q, k, v, g, beta, chunk_size: int = 64, save_chunk_s
         SAVE_CHUNK_STATES=save_chunk_states,
     )
     if save_chunk_states:
-        return o_3d.view_as(q), w_3d, g_cum, s_chunk, chunk_size
+        return o_3d.view_as(q), w_3d, u_3d, g_cum, s_chunk, chunk_size
     return o_3d.view_as(q)
 
 
@@ -422,24 +478,25 @@ def fused_chunked_gated_delta_net_inference(q, k, v, g, beta):
     return _triton_chunked_forward(q, k, v, g, beta, chunk_size=64, save_chunk_states=False)
 
 
-# 2. TRAINING MODE (Chunked WY forward + 2-stage parallel Triton backward)
+# 2. TRAINING MODE (Chunked WY forward + zero-s_hist pure Tensor-Core parallel backward)
 class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, q, k, v, g, beta):
-        o, w_3d, g_cum, s_chunk, chunk_size = _triton_chunked_forward(
+        o, w_3d, u_3d, g_cum, s_chunk, chunk_size = _triton_chunked_forward(
             q, k, v, g, beta, chunk_size=64, save_chunk_states=True
         )
-        ctx.save_for_backward(q, k, v, g, beta, w_3d, g_cum, s_chunk)
+        ctx.save_for_backward(q, k, v, g, beta, w_3d, u_3d, g_cum, s_chunk)
         ctx.chunk_size = chunk_size
         return o
 
     @staticmethod
     def backward(ctx, do):
-        q, k, v, g, beta, w_3d, g_cum, s_chunk = ctx.saved_tensors
+        q, k, v, g, beta, w_3d, u_3d, g_cum, s_chunk = ctx.saved_tensors
         B, H, L, D = q.shape
         BH = B * H
         cs = ctx.chunk_size
         num_chunks = L // cs
+        num_squares = 6 if cs == 64 else 5
 
         q_3d = q.contiguous().view(BH, L, D)
         k_3d = k.contiguous().view(BH, L, D)
@@ -471,7 +528,6 @@ class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
         dv_3d = torch.empty_like(v_3d)
         dg_2d = torch.empty_like(g_2d)
         db_2d = torch.empty_like(b_2d)
-        s_hist = torch.empty((BH, L, D, D), device=q.device, dtype=torch.bfloat16 if q.dtype != torch.float32 else torch.float32)
 
         _chunked_bwd_parallel_kernel[(num_chunks, BH)](
             q_3d,
@@ -479,10 +535,12 @@ class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
             v_3d,
             g_2d,
             b_2d,
+            w_3d,
+            u_3d,
+            g_cum,
             do_3d,
             s_chunk,
             ds_chunk,
-            s_hist,
             dq_3d,
             dk_3d,
             dv_3d,
@@ -493,10 +551,9 @@ class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
             g_2d.stride(0),
             s_chunk.stride(0),
             s_chunk.stride(1),
-            s_hist.stride(0),
-            s_hist.stride(1),
             D=D,
             CHUNK_SIZE=cs,
+            NUM_SQUARES=num_squares,
         )
         return (
             dq_3d.view_as(q),
