@@ -28,4 +28,5 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 | Kernel | GPU | Dtype | Shape | Cold-HBM Inference | Bandwidth (% Peak) | Training (fwd+bwd) | Notes |
 | :--- | :--- | :--- | :--- | ---: | ---: | ---: | :--- |
 | `mamba_rms_norm_gated` | T4 | fp16 | `(4, 512, 4096)` | 0.2005 ms (12.1x) | 251.0 GB/s (78.4%) | 0.889 ms (8.6x) | Pre-flush (4 MB L2) |
-| `mamba_rms_norm_gated` | L4 | fp16 | `(4, 512, 4096)` | 0.2560 ms (7.0x) | 196.6 GB/s (65.5%) | 0.887 ms (7.5x) | Cold-HBM (256 MB L2 flush), 71.4W/72W |
+| `mamba_rms_norm_gated` | L4 | fp16 | `(4, 512, 4096)` | 0.2560 ms (7.0x) | 196.6 GB/s (65.5%) | 0.887 ms (7.5x) | Cold-HBM baseline (256 MB L2 flush) |
+| `mamba_rms_norm_gated` | L4 | fp16/bf16 | `(4, 512, 4096)` | 0.2519 ms (7.1x) | 199.8 GB/s (66.6%) | **0.669 ms (9.89x)** | `ROWS_PER_BLOCK` + reg-accum `dw` cut training time by 23% |
