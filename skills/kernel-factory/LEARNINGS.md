@@ -29,6 +29,7 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 - **Never read-modify-write a tensor in-place inside `@triton.autotune`**: Autotune runs multiple configs on the same tensor; in-place accumulation (`out = in + delta` on the same pointer) multiplies the result across trials. Always use separate `in_ptr` and `out_ptr` (or `reset_to_zero`).
 - **Eliminate per-token `O(L · D²)` `s_hist` buffers in recurrent backward**: A 537 MB `s_hist` at `L=2048` costs >1 GB of HBM traffic (~4.2 ms on L4). Save only per-chunk states (`O(L/C · D²)`) and use algebraic chunked adjoints (never divide by `1 - beta * ||k||²` to invert states).
 - **Split heavy backward kernels + add `num_stages=3` for forward**: Splitting a >100 KB shared-memory backward into 2 lean kernels keeps it safe on L4 (99 KB) and T4 (64 KB), while `num_stages=3` pipelining on forward boosted 32K inference by ~14% (to 1.20x faster than `fla`).
+- **Avoid exact clamp/ReLU kink points in `fp16`/`bf16` backward tests**: Over millions of `fp16`/`bf16` elements, random inputs hit exact clamp boundaries (e.g., `±7.0`) where the subgradient is non-unique (`<=` vs `<`). Nudge exact boundary values off the kink in `verify.py` so tests validate real numerical accuracy.
 
 ## 4. Recorded Kernel Benchmarks
 | Kernel | GPU | Dtype | Shape | Cold-HBM Inference | Bandwidth (% Peak) | Training (fwd+bwd) | Notes |
@@ -51,3 +52,4 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 | `fused_chunked_gated_delta_net` | L4 | bf16 | `4 × 8 × 2048 × 64` | **0.318 ms (2166x)** | — | **0.543 ms (2.6x vs FLA)** | `CHUNK_SIZE=64` + bf16 Tensor Cores: **1.29x faster than FLA (`0.411 ms`)** infer; 1.20x at 32K infer; 0.99x at 32K train |
 | `fused_group_norm_silu` | L4 | bf16 | `1 × 256 × 256 × 256` / `512 × 128 × 128` | **0.597 ms (3.9x)** / **0.270 ms (2.9x)** | 56.2% / 62.1% | **1.935 ms (2.8x)** / **0.857 ms (2.5x)** | Zero-bug first run; FLUX / SD3.5 / Wan2.1 / LTX-2.5 VAE |
 | `fused_mla_qk_rope` | L4 | bf16 | `1 × 2048 × 32` / Decode `B=1` | **0.468 ms (1.8x)** / **0.0072 ms (6.6x)** | 65.9% (prefill) | **1.877 ms (1.4x)** / **0.0338 ms (11.1x)** | Zero-bug first run; DeepSeek-V3 MLA decoupled RoPE + concat |
+| `fused_clamped_swiglu` | L4 | bf16 | `2 × 2048 × 8192` / `2 × 2048 × 2880` | **0.848 ms (14.0x)** / **0.307 ms (13.5x)** | **79.1%** / **76.8%** | **2.290 ms (13.5x)** / **0.824 ms (12.9x)** | gpt-oss-20b/120b; hit 79.1% L4 peak (237.5 GB/s) at 72W TDP |
