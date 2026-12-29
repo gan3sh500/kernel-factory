@@ -247,7 +247,7 @@ def fused_w4a16_matmul_inference(
     M, K = x_2d.shape
     N = qw_c.shape[0]
     out = torch.empty((M, N), device=x_c.device, dtype=x_c.dtype)
-    if M <= 16:
+    if M <= 4:
         _w4a16_decode_fwd_kernel[lambda meta: (M, triton.cdiv(N, meta["BLOCK_N"]))](
             x_2d,
             qw_c,
