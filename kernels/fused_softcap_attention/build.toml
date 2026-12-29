@@ -1,0 +1,10 @@
+[general]
+name = "fused-softcap-attention"
+version = 1
+backends = ["cuda"]
+
+[general.hub]
+repo-id = "gan3sh500/fused-softcap-attention"
+
+[torch]
+src = ["torch-ext/fused_softcap_attention"]

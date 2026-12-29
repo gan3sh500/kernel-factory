@@ -1,0 +1,10 @@
+[general]
+name = "fused-chunked-gated-delta-net"
+version = 1
+backends = ["cuda"]
+
+[general.hub]
+repo-id = "gan3sh500/fused-chunked-gated-delta-net"
+
+[torch]
+src = ["torch-ext/fused_chunked_gated_delta_net"]

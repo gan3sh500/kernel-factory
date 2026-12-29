@@ -1,0 +1,10 @@
+[general]
+name = "fused-block-sparse-attention"
+version = 1
+backends = ["cuda"]
+
+[general.hub]
+repo-id = "gan3sh500/fused-block-sparse-attention"
+
+[torch]
+src = ["torch-ext/fused_block_sparse_attention"]
