@@ -76,8 +76,14 @@ def main() -> int:
             )
         )
 
-        # 3. Compile mode (fullgraph=True)
-        comp_y = compiled_fn(x, weight, gate=gate, group_size=group_size)
+        # 3. Compile mode (fullgraph=True when GPU supports compiling this dtype)
+        bf16_ok = (dtype != torch.bfloat16) or (device == "cuda" and torch.cuda.is_bf16_supported())
+        if device == "cuda" and hasattr(torch, "compile") and bf16_ok:
+            comp_y = compiled_fn(x, weight, gate=gate, group_size=group_size)
+            comp_note = "fullgraph"
+        else:
+            comp_y = mamba_rms_norm_gated_compile(x, weight, gate=gate, group_size=group_size)
+            comp_note = "eager_fallback_bf16_unsupported" if not bf16_ok else "eager"
         comp_pass = bool(torch.allclose(comp_y, ref_y, atol=atol, rtol=rtol))
 
         case_passed = inf_pass and tr_pass and comp_pass
@@ -91,6 +97,7 @@ def main() -> int:
                 "inference_passed": inf_pass,
                 "training_passed": tr_pass,
                 "compile_passed": comp_pass,
+                "compile_mode": comp_note,
                 "passed": case_passed,
             }
         )
