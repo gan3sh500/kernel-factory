@@ -30,3 +30,6 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 | `mamba_rms_norm_gated` | T4 | fp16 | `(4, 512, 4096)` | 0.2005 ms (12.1x) | 251.0 GB/s (78.4%) | 0.889 ms (8.6x) | Pre-flush (4 MB L2) |
 | `mamba_rms_norm_gated` | L4 | fp16 | `(4, 512, 4096)` | 0.2560 ms (7.0x) | 196.6 GB/s (65.5%) | 0.887 ms (7.5x) | Cold-HBM baseline (256 MB L2 flush) |
 | `mamba_rms_norm_gated` | L4 | fp16/bf16 | `(4, 512, 4096)` | 0.2519 ms (7.1x) | 199.8 GB/s (66.6%) | **0.669 ms (9.89x)** | `ROWS_PER_BLOCK` + reg-accum `dw` cut training time by 23% |
+| `fused_grouped_topk_router` | L4 | bf16 | `4096 × 128e (k=6)` | **0.0307 ms (10.7x)** | 43.7 GB/s (14.6%) | **0.0451 ms (8.1x)** | Latency-bound (15 kernels → 1); compile 11.1x |
+| `fused_grouped_topk_router` | L4 | bf16 | `4096 × 256e (k=8)` | **0.0256 ms (16.4x)** | 97.3 GB/s (32.4%) | **0.0430 ms (10.7x)** | DeepSeek-V3 config; zero-bug first run |
+| `fused_grouped_topk_router` | L4 | bf16 | `1 × 128e (decode)` | **0.0061 ms (10.3x)** | — | **0.0123 ms (7.0x)** | 6.1 µs vs 63.5 µs eager decode |
