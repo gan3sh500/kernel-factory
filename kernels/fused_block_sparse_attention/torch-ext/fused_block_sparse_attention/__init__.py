@@ -250,6 +250,7 @@ class _FusedBlockSparseAttentionFn(torch.autograd.Function):
             BLOCK_SIZE=bs,
             K_BLOCKS=k_blocks,
             num_warps=4,
+            num_stages=1,
         )
         return dq_3d.view_as(q), dk_fp32.to(k.dtype).view_as(k), dv_fp32.to(v.dtype).view_as(v), None, None
 
