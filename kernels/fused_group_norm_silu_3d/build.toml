@@ -1,0 +1,6 @@
+[general]
+name = "fused_group_norm_silu_3d"
+universal = true
+
+[torch]
+universal = true

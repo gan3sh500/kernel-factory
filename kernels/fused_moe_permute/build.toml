@@ -1,0 +1,6 @@
+[general]
+name = "fused_moe_permute"
+universal = true
+
+[torch]
+universal = true

@@ -1,0 +1,6 @@
+[general]
+name = "fused_snake_activation"
+universal = true
+
+[torch]
+universal = true
