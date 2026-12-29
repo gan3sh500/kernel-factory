@@ -5,9 +5,21 @@ A CLI (`kf`) and Agent Skill (`skills/kernel-factory/SKILL.md`) for quickly iden
 ## Features
 
 - **Discover & Diff (`kf scan`, `kf gaps`)**: Inspect trending or specific Hugging Face models, extract candidate `nn.Module` operations via AST, and cross-reference against `@use_kernel_forward_from_hub` and `kernels-community`.
-- **Scaffold (`kf init`)**: Generate a `kernel-builder`-compatible kernel project (`build.toml`, `torch-ext/`, CUDA/Triton source, PyTorch reference, `verify.py`, `bench.py`).
-- **Verify & Benchmark (`kf verify`, `kf bench`)**: Run accuracy and performance harnesses either locally (`--runner local`, including inside Colab) or remotely on Hugging Face Jobs GPUs (`--runner hf-jobs`).
+- **Scaffold (`kf init`)**: Generate a `kernel-builder`-compatible kernel project (`build.toml`, `torch-ext/`, CUDA/Triton source, PyTorch reference, `verify.py`, `bench.py`) with all 3 modes (`Inference`, `Training`, `Compile`).
+- **Verify & Benchmark (`kf verify`, `kf bench`)**: Run 3-mode accuracy and cold-HBM (256 MB L2 flush) roofline benchmarks locally (`--runner local`, including inside Colab) or remotely on Hugging Face Jobs GPUs (`--runner hf-jobs`).
 - **Build & Push (`kf push`)**: Package via `kernel-builder` and upload to the Hugging Face Hub.
+- **Self-Improving Skill**: `skills/kernel-factory/SKILL.md` + `LEARNINGS.md` capture hardware quirks and optimization wins across kernels.
+
+## Benchmarks (NVIDIA L4, Cold-HBM, `bfloat16`)
+
+All kernels are verified across **Inference**, **Training (fwd+bwd)**, and **`torch.compile(fullgraph=True)`**, timed with a **256 MB L2 cache flush** between iterations:
+
+| Kernel | Workload | Eager PyTorch | Inference | Compile (`fullgraph`) | Training (fwd+bwd) |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| `mamba_rms_norm_gated` | `(4, 512, 4096)`, `g=512` | 1.784 ms | **0.252 ms (7.1x)** | **0.254 ms (7.0x)** | **0.670 ms (9.9x)** |
+| `fused_grouped_topk_router` | Prefill `4096 × 128e, k=6` (Nemotron-3) | 0.330 ms | **0.031 ms (10.7x)** | **0.030 ms (11.1x)** | **0.045 ms (8.1x)** |
+| `fused_grouped_topk_router` | Prefill `4096 × 256e, k=8` (DeepSeek-V3) | 0.420 ms | **0.026 ms (16.4x)** | **0.027 ms (15.8x)** | **0.043 ms (10.7x)** |
+| `fused_grouped_topk_router` | Decode `1 × 128e, k=6` | 0.064 ms | **0.006 ms (10.3x)** | **0.006 ms (10.3x)** | **0.012 ms (7.0x)** |
 
 ## Quickstart
 
