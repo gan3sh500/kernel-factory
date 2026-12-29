@@ -13,8 +13,10 @@ try:
     @triton.autotune(
         configs=[
             triton.Config({"BLOCK_M": 64, "BLOCK_N": 64}, num_warps=4, num_stages=2),
+            triton.Config({"BLOCK_M": 64, "BLOCK_N": 64}, num_warps=4, num_stages=3),
+            triton.Config({"BLOCK_M": 64, "BLOCK_N": 64}, num_warps=8, num_stages=2),
             triton.Config({"BLOCK_M": 64, "BLOCK_N": 32}, num_warps=4, num_stages=2),
-            triton.Config({"BLOCK_M": 32, "BLOCK_N": 32}, num_warps=4, num_stages=2),
+            triton.Config({"BLOCK_M": 32, "BLOCK_N": 32}, num_warps=4, num_stages=1),
         ],
         key=["D", "CAUSAL", "SAVE_LSE"],
     )
@@ -90,6 +92,15 @@ try:
             lse = m_i + tl.log(l_i)
             tl.store(lse_ptr + bh * stride_lse_bh + offs_m, lse, mask=mask_m)
 
+    @triton.autotune(
+        configs=[
+            triton.Config({"BLOCK_M": 32, "BLOCK_N": 32}, num_warps=4, num_stages=1),
+            triton.Config({"BLOCK_M": 32, "BLOCK_N": 32}, num_warps=4, num_stages=2),
+            triton.Config({"BLOCK_M": 64, "BLOCK_N": 64}, num_warps=4, num_stages=1),
+            triton.Config({"BLOCK_M": 64, "BLOCK_N": 64}, num_warps=8, num_stages=1),
+        ],
+        key=["D", "CAUSAL"],
+    )
     @triton.jit
     def _softcap_attn_bwd_dkdv_kernel(
         q_ptr,
@@ -154,6 +165,15 @@ try:
         tl.store(dk_ptr + bh * stride_bh + offs_n[:, None] * stride_l + offs_d[None, :], dk, mask=mask_n[:, None])
         tl.store(dv_ptr + bh * stride_bh + offs_n[:, None] * stride_l + offs_d[None, :], dv, mask=mask_n[:, None])
 
+    @triton.autotune(
+        configs=[
+            triton.Config({"BLOCK_M": 32, "BLOCK_N": 32}, num_warps=4, num_stages=1),
+            triton.Config({"BLOCK_M": 32, "BLOCK_N": 32}, num_warps=4, num_stages=2),
+            triton.Config({"BLOCK_M": 64, "BLOCK_N": 64}, num_warps=4, num_stages=1),
+            triton.Config({"BLOCK_M": 64, "BLOCK_N": 64}, num_warps=8, num_stages=1),
+        ],
+        key=["D", "CAUSAL"],
+    )
     @triton.jit
     def _softcap_attn_bwd_dq_kernel(
         q_ptr,
@@ -295,17 +315,15 @@ class _FusedSoftcapAttentionFn(torch.autograd.Function):
         dk_3d = torch.empty_like(k_3d)
         dv_3d = torch.empty_like(v_3d)
         sm_scale = 1.0 / math.sqrt(D)
-        BM, BN = 32, 32
-
-        _softcap_attn_bwd_dkdv_kernel[(triton.cdiv(L, BN), BH)](
+        _softcap_attn_bwd_dkdv_kernel[lambda meta: (triton.cdiv(L, meta["BLOCK_N"]), BH)](
             q_3d, k_3d, v_3d, do_3d, lse, delta, dk_3d, dv_3d,
             L, q_3d.stride(0), q_3d.stride(1), lse.stride(0),
-            sm_scale, ctx.softcap, D=D, CAUSAL=ctx.causal, BLOCK_M=BM, BLOCK_N=BN, num_warps=4,
+            sm_scale, ctx.softcap, D=D, CAUSAL=ctx.causal,
         )
-        _softcap_attn_bwd_dq_kernel[(triton.cdiv(L, BM), BH)](
+        _softcap_attn_bwd_dq_kernel[lambda meta: (triton.cdiv(L, meta["BLOCK_M"]), BH)](
             q_3d, k_3d, v_3d, do_3d, lse, delta, dq_3d,
             L, q_3d.stride(0), q_3d.stride(1), lse.stride(0),
-            sm_scale, ctx.softcap, D=D, CAUSAL=ctx.causal, BLOCK_M=BM, BLOCK_N=BN, num_warps=4,
+            sm_scale, ctx.softcap, D=D, CAUSAL=ctx.causal,
         )
         return dq_3d.view_as(q), dk_3d.view_as(k), dv_3d.view_as(v), None, None
 

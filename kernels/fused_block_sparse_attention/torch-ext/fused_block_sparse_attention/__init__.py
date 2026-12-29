@@ -12,8 +12,11 @@ try:
 
     @triton.autotune(
         configs=[
+            triton.Config({}, num_warps=4, num_stages=1),
             triton.Config({}, num_warps=4, num_stages=2),
+            triton.Config({}, num_warps=4, num_stages=3),
             triton.Config({}, num_warps=8, num_stages=2),
+            triton.Config({}, num_warps=8, num_stages=3),
         ],
         key=["D", "BLOCK_SIZE", "K_BLOCKS", "SAVE_LSE"],
     )
@@ -77,6 +80,15 @@ try:
             lse = m_i + tl.log(l_i)
             tl.store(lse_ptr + bh * stride_lse_bh + offs_m, lse)
 
+    @triton.autotune(
+        configs=[
+            triton.Config({}, num_warps=4, num_stages=1),
+            triton.Config({}, num_warps=8, num_stages=1),
+            triton.Config({}, num_warps=4, num_stages=2),
+        ],
+        key=["D", "BLOCK_SIZE", "K_BLOCKS"],
+        reset_to_zero=["dk_ptr", "dv_ptr"],
+    )
     @triton.jit
     def _block_sparse_attn_bwd_kernel(
         q_ptr,
@@ -249,8 +261,6 @@ class _FusedBlockSparseAttentionFn(torch.autograd.Function):
             D=D,
             BLOCK_SIZE=bs,
             K_BLOCKS=k_blocks,
-            num_warps=4,
-            num_stages=1,
         )
         return dq_3d.view_as(q), dk_fp32.to(k.dtype).view_as(k), dv_fp32.to(v.dtype).view_as(v), None, None
 
