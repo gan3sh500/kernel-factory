@@ -1,0 +1,10 @@
+[general]
+name = "mamba-rms-norm-gated"
+version = 1
+backends = ["cuda"]
+
+[general.hub]
+repo-id = "gan3sh500/mamba-rms-norm-gated"
+
+[torch]
+src = ["torch-ext/mamba_rms_norm_gated"]

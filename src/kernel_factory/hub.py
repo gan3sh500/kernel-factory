@@ -25,7 +25,6 @@ def fetch_trending_models(
     api = HfApi(token=token)
     models = api.list_models(
         sort="trendingScore",
-        direction=-1,
         limit=limit,
         filter=pipeline_tag,
     )

@@ -6,6 +6,8 @@ import ast
 import importlib.util
 import math
 import re
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from kernel_factory.hub import (
@@ -119,6 +121,25 @@ def _find_local_transformers_modeling_file(model_type: str | None) -> tuple[str,
     return None
 
 
+def _fetch_github_transformers_modeling_file(model_type: str | None) -> tuple[str, str] | None:
+    """Fallback: fetch modeling_<model_type>.py from huggingface/transformers on GitHub."""
+    if not model_type:
+        return None
+    normalized = model_type.replace("-", "_")
+    url = (
+        f"https://raw.githubusercontent.com/huggingface/transformers/main/"
+        f"src/transformers/models/{normalized}/modeling_{normalized}.py"
+    )
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "kernel-factory"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            if resp.status == 200:
+                return f"github://huggingface/transformers/{normalized}/modeling_{normalized}.py", resp.read().decode("utf-8")
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None
+    return None
+
+
 def scan_model(model: HubModelSummary, token: str | None = None) -> ModelScanResult:
     """Scan a single Hugging Face model for candidate kernelizable ops."""
     result = ModelScanResult(
@@ -144,6 +165,11 @@ def scan_model(model: HubModelSummary, token: str | None = None) -> ModelScanRes
         local_src = _find_local_transformers_modeling_file(result.model_type)
         if local_src is not None:
             sources.append(local_src)
+
+    if not sources:
+        gh_src = _fetch_github_transformers_modeling_file(result.model_type)
+        if gh_src is not None:
+            sources.append(gh_src)
 
     if not sources:
         result.error = (
