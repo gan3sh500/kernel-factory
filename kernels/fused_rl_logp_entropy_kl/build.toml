@@ -1,0 +1,6 @@
+[general]
+name = "fused_rl_logp_entropy_kl"
+universal = true
+
+[torch]
+universal = true

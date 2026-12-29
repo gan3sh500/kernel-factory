@@ -1,0 +1,6 @@
+[general]
+name = "fused_flow_matching_loss"
+universal = true
+
+[torch]
+universal = true

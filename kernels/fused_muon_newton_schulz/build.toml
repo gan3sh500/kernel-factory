@@ -1,0 +1,6 @@
+[general]
+name = "fused_muon_newton_schulz"
+universal = true
+
+[torch]
+universal = true
