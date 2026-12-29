@@ -12,12 +12,12 @@ try:
 
     @triton.autotune(
         configs=[
-            triton.Config({}, num_warps=1, num_stages=2),
-            triton.Config({}, num_warps=2, num_stages=2),
-            triton.Config({}, num_warps=2, num_stages=3),
-            triton.Config({}, num_warps=4, num_stages=2),
-            triton.Config({}, num_warps=4, num_stages=3),
-            triton.Config({}, num_warps=8, num_stages=2),
+            triton.Config({"ROWS_PER_BLOCK": 1}, num_warps=2, num_stages=2),
+            triton.Config({"ROWS_PER_BLOCK": 4}, num_warps=2, num_stages=2),
+            triton.Config({"ROWS_PER_BLOCK": 4}, num_warps=4, num_stages=2),
+            triton.Config({"ROWS_PER_BLOCK": 8}, num_warps=2, num_stages=2),
+            triton.Config({"ROWS_PER_BLOCK": 8}, num_warps=4, num_stages=3),
+            triton.Config({"ROWS_PER_BLOCK": 8}, num_warps=8, num_stages=2),
         ],
         key=["group_size", "HAS_GATE", "SAVE_RSTD"],
     )
@@ -28,6 +28,7 @@ try:
         gate_ptr,
         y_ptr,
         rstd_ptr,
+        n_rows,
         stride_x_row,
         stride_y_row,
         stride_gate_row,
@@ -37,39 +38,51 @@ try:
         HAS_GATE: tl.constexpr,
         SAVE_RSTD: tl.constexpr,
         BLOCK_SIZE: tl.constexpr,
+        ROWS_PER_BLOCK: tl.constexpr,
     ):
-        row_idx = tl.program_id(0)
+        row_block_idx = tl.program_id(0)
         group_idx = tl.program_id(1)
 
         col_offsets = tl.arange(0, BLOCK_SIZE)
         mask = col_offsets < group_size
         group_col_start = group_idx * group_size
-
-        x_off = row_idx * stride_x_row + group_col_start + col_offsets
         w_off = group_col_start + col_offsets
-        y_off = row_idx * stride_y_row + group_col_start + col_offsets
 
-        x = tl.load(x_ptr + x_off, mask=mask, other=0.0).to(tl.float32)
-        if HAS_GATE:
-            g_off = row_idx * stride_gate_row + group_col_start + col_offsets
-            g = tl.load(gate_ptr + g_off, mask=mask, other=0.0).to(tl.float32)
-            x = x * (g * tl.sigmoid(g))
-
-        mean_sq = tl.sum(x * x, axis=0) / group_size
-        rstd = tl.rsqrt(mean_sq + eps)
-        if SAVE_RSTD:
-            tl.store(rstd_ptr + row_idx * num_groups + group_idx, rstd)
-
+        # Load weight once into registers and reuse across ROWS_PER_BLOCK rows
         w = tl.load(w_ptr + w_off, mask=mask, other=0.0).to(tl.float32)
-        y = x * rstd * w
-        tl.store(y_ptr + y_off, y, mask=mask)
+
+        row_start = row_block_idx * ROWS_PER_BLOCK
+        for r in range(ROWS_PER_BLOCK):
+            row_idx = row_start + r
+            if row_idx < n_rows:
+                x_off = row_idx * stride_x_row + group_col_start + col_offsets
+                y_off = row_idx * stride_y_row + group_col_start + col_offsets
+
+                x = tl.load(
+                    x_ptr + x_off, mask=mask, other=0.0, eviction_policy="evict_first"
+                ).to(tl.float32)
+                if HAS_GATE:
+                    g_off = row_idx * stride_gate_row + group_col_start + col_offsets
+                    g = tl.load(
+                        gate_ptr + g_off, mask=mask, other=0.0, eviction_policy="evict_first"
+                    ).to(tl.float32)
+                    x = x * (g * tl.sigmoid(g))
+
+                mean_sq = tl.sum(x * x, axis=0) / group_size
+                rstd = tl.rsqrt(mean_sq + eps)
+                if SAVE_RSTD:
+                    tl.store(rstd_ptr + row_idx * num_groups + group_idx, rstd)
+
+                y = x * rstd * w
+                tl.store(y_ptr + y_off, y, mask=mask)
 
     @triton.autotune(
         configs=[
-            triton.Config({}, num_warps=2, num_stages=2),
-            triton.Config({}, num_warps=4, num_stages=2),
-            triton.Config({}, num_warps=4, num_stages=3),
-            triton.Config({}, num_warps=8, num_stages=2),
+            triton.Config({"ROWS_PER_BLOCK": 4}, num_warps=2, num_stages=2),
+            triton.Config({"ROWS_PER_BLOCK": 4}, num_warps=4, num_stages=2),
+            triton.Config({"ROWS_PER_BLOCK": 8}, num_warps=4, num_stages=2),
+            triton.Config({"ROWS_PER_BLOCK": 8}, num_warps=4, num_stages=3),
+            triton.Config({"ROWS_PER_BLOCK": 8}, num_warps=8, num_stages=2),
         ],
         key=["group_size", "HAS_GATE"],
     )
@@ -83,51 +96,68 @@ try:
         dx_ptr,
         dgate_ptr,
         dw_partial_ptr,
+        n_rows,
         stride_row,
+        stride_dw_row,
         group_size,
         num_groups,
         HAS_GATE: tl.constexpr,
         BLOCK_SIZE: tl.constexpr,
+        ROWS_PER_BLOCK: tl.constexpr,
     ):
-        row_idx = tl.program_id(0)
+        row_block_idx = tl.program_id(0)
         group_idx = tl.program_id(1)
 
         col_offsets = tl.arange(0, BLOCK_SIZE)
         mask = col_offsets < group_size
         group_col_start = group_idx * group_size
-        off = row_idx * stride_row + group_col_start + col_offsets
         w_off = group_col_start + col_offsets
 
-        dy = tl.load(dy_ptr + off, mask=mask, other=0.0).to(tl.float32)
-        x = tl.load(x_ptr + off, mask=mask, other=0.0).to(tl.float32)
         w = tl.load(w_ptr + w_off, mask=mask, other=0.0).to(tl.float32)
-        rstd = tl.load(rstd_ptr + row_idx * num_groups + group_idx)
+        dw_acc = tl.zeros((BLOCK_SIZE,), dtype=tl.float32)
 
-        if HAS_GATE:
-            g = tl.load(gate_ptr + off, mask=mask, other=0.0).to(tl.float32)
-            sig_g = tl.sigmoid(g)
-            silu_g = g * sig_g
-            xg = x * silu_g
-        else:
-            xg = x
+        row_start = row_block_idx * ROWS_PER_BLOCK
+        for r in range(ROWS_PER_BLOCK):
+            row_idx = row_start + r
+            if row_idx < n_rows:
+                off = row_idx * stride_row + group_col_start + col_offsets
+                dy = tl.load(
+                    dy_ptr + off, mask=mask, other=0.0, eviction_policy="evict_first"
+                ).to(tl.float32)
+                x = tl.load(
+                    x_ptr + off, mask=mask, other=0.0, eviction_policy="evict_first"
+                ).to(tl.float32)
+                rstd = tl.load(rstd_ptr + row_idx * num_groups + group_idx)
 
-        # RMSNorm backward w.r.t. xg
-        x_hat = xg * rstd
-        dw_row = dy * x_hat
-        tl.store(dw_partial_ptr + off, dw_row, mask=mask)
+                if HAS_GATE:
+                    g = tl.load(
+                        gate_ptr + off, mask=mask, other=0.0, eviction_policy="evict_first"
+                    ).to(tl.float32)
+                    sig_g = tl.sigmoid(g)
+                    silu_g = g * sig_g
+                    xg = x * silu_g
+                else:
+                    xg = x
 
-        dy_w = dy * w
-        c = tl.sum(dy_w * x_hat, axis=0) / group_size
-        dxg = rstd * (dy_w - x_hat * c)
+                x_hat = xg * rstd
+                dw_acc += dy * x_hat
 
-        if HAS_GATE:
-            dx = dxg * silu_g
-            dsilu_g = sig_g * (1.0 + g * (1.0 - sig_g))
-            dgate = dxg * x * dsilu_g
-            tl.store(dx_ptr + off, dx, mask=mask)
-            tl.store(dgate_ptr + off, dgate, mask=mask)
-        else:
-            tl.store(dx_ptr + off, dxg, mask=mask)
+                dy_w = dy * w
+                c = tl.sum(dy_w * x_hat, axis=0) / group_size
+                dxg = rstd * (dy_w - x_hat * c)
+
+                if HAS_GATE:
+                    dx = dxg * silu_g
+                    dsilu_g = sig_g * (1.0 + g * (1.0 - sig_g))
+                    dgate = dxg * x * dsilu_g
+                    tl.store(dx_ptr + off, dx, mask=mask)
+                    tl.store(dgate_ptr + off, dgate, mask=mask)
+                else:
+                    tl.store(dx_ptr + off, dxg, mask=mask)
+
+        # Write 1 accumulated dw partial per ROWS_PER_BLOCK instead of 1 per row
+        dw_out_off = row_block_idx * stride_dw_row + group_col_start + col_offsets
+        tl.store(dw_partial_ptr + dw_out_off, dw_acc, mask=mask)
 
     HAS_TRITON = True
 except ImportError:
@@ -181,13 +211,14 @@ def _triton_forward(
         stride_gate_row = 0
         has_gate = False
 
-    grid = (n_rows, num_groups)
+    grid = lambda meta: (triton.cdiv(n_rows, meta["ROWS_PER_BLOCK"]), num_groups)
     _mamba_rms_norm_gated_fwd_kernel[grid](
         x_2d,
         weight.contiguous(),
         gate_ptr,
         y_2d,
         rstd,
+        n_rows,
         x_2d.stride(0),
         y_2d.stride(0),
         stride_gate_row,
@@ -249,10 +280,12 @@ class _MambaRMSNormGatedFn(torch.autograd.Function):
 
         dx_2d = torch.empty_like(x_2d)
         dgate_2d = torch.empty_like(x_2d) if has_gate else dx_2d
-        dw_partial = torch.empty((n_rows, hidden_size), device=x.device, dtype=torch.float32)
+        # Max row blocks is ceil(n_rows / min_rows_per_block=4)
+        max_row_blocks = (n_rows + 3) // 4
+        dw_partial = torch.zeros((max_row_blocks, hidden_size), device=x.device, dtype=torch.float32)
         gate_2d = gate.contiguous().reshape(-1, hidden_size) if has_gate else x_2d
 
-        grid = (n_rows, num_groups)
+        grid = lambda meta: (triton.cdiv(n_rows, meta["ROWS_PER_BLOCK"]), num_groups)
         _mamba_rms_norm_gated_bwd_kernel[grid](
             dy_2d,
             x_2d,
@@ -262,7 +295,9 @@ class _MambaRMSNormGatedFn(torch.autograd.Function):
             dx_2d,
             dgate_2d,
             dw_partial,
+            n_rows,
             x_2d.stride(0),
+            dw_partial.stride(0),
             gsize,
             num_groups,
             HAS_GATE=has_gate,
