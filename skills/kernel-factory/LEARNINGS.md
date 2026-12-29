@@ -34,4 +34,5 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 | `fused_grouped_topk_router` | L4 | bf16 | `4096 × 256e (k=8)` | **0.0256 ms (16.4x)** | 97.3 GB/s (32.4%) | **0.0430 ms (10.7x)** | DeepSeek-V3 config; zero-bug first run |
 | `fused_grouped_topk_router` | L4 | bf16 | `1 × 128e (decode)` | **0.0061 ms (10.3x)** | — | **0.0123 ms (7.0x)** | 6.1 µs vs 63.5 µs eager decode |
 | `fused_qk_norm_rope` | L4 | bf16 | `4 × 512, 32q/8k × 128` | **0.220 ms (11.1x)** | 190.5 GB/s (63.5%) | **1.011 ms (8.2x)** | Decode 13.3x (6.1 µs); bf16 dqw needs ULP-aware tol |
-| `gated_delta_net` | L4 | bf16 | `4 × 8 × 512 × 64` | **0.604 ms (271.9x)** | — | **2.413 ms (364.0x)** | SRAM-resident state `S`; zero-bug first run |
+| `gated_delta_net` | L4 | bf16 | `4 × 8 × 512 × 64` | **0.605 ms (269.2x)** | — | **2.406 ms (361.8x)** | SRAM-resident state `S` + init/final state; zero-bug |
+| `fused_gated_attn_norm` | L4 | bf16 | `4 × 512 × 4096` | **0.225 ms (8.9x)** | **223.5 GB/s (74.5%)** | **0.658 ms (10.5x)** | Zero-bug first run; hit 74.5% L4 peak immediately |
