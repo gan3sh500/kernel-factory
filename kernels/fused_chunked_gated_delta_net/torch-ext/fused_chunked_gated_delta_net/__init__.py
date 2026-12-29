@@ -239,6 +239,7 @@ try:
         do_ptr,
         s_chunk_ptr,
         ds_chunk_ptr,
+        s_hist_ptr,
         dq_ptr,
         dk_ptr,
         dv_ptr,
@@ -249,10 +250,12 @@ try:
         stride_g_bh,
         stride_sc_bh,
         stride_sc_c,
+        stride_sh_bh,
+        stride_sh_l,
         D: tl.constexpr,
         CHUNK_SIZE: tl.constexpr,
     ):
-        """Parallel per-chunk exact backward using (S_chunk[c], dS_chunk[c])."""
+        """Parallel per-chunk exact backward using (S_chunk[c], dS_chunk[c]) without state inversion."""
         c = tl.program_id(0)
         bh = tl.program_id(1)
         offs = tl.arange(0, D)
@@ -270,15 +273,15 @@ try:
         b_base = beta_ptr + bh * stride_g_bh
         dg_base = dg_ptr + bh * stride_g_bh
         db_base = dbeta_ptr + bh * stride_g_bh
+        sh_base = s_hist_ptr + bh * stride_sh_bh
 
-        # Recompute forward states within this chunk (only CHUNK_SIZE steps) to get S_end,
-        # or run reverse using stored S_chunk[c] + dS_chunk[c]
         S = tl.load(s_chunk_ptr + bh * stride_sc_bh + c * stride_sc_c + s_offs)
         dS = tl.load(ds_chunk_ptr + bh * stride_sc_bh + c * stride_sc_c + s_offs)
 
-        # Forward pass over chunk to reach S_end (kept in SRAM)
+        # Forward mini-pass over this chunk, saving exact S_prev per step (zero inversion!)
         for i in range(CHUNK_SIZE):
             t = t_start + i
+            tl.store(sh_base + t * stride_sh_l + s_offs, S)
             alpha = tl.exp(tl.load(g_base + t).to(tl.float32))
             beta = tl.load(b_base + t).to(tl.float32)
             k_t = tl.load(k_base + t * stride_l + offs).to(tl.float32)
@@ -287,9 +290,10 @@ try:
             v_hat = tl.sum(S * k_t[:, None], axis=0)
             S = S + k_t[:, None] * (beta * (v_t - v_hat))[None, :]
 
-        # Reverse pass over chunk (inverting rank-1 update: S_prev = (S - k*delta^T) / alpha)
+        # Exact reverse mini-pass over this chunk
         for step in range(CHUNK_SIZE):
             t = t_start + CHUNK_SIZE - 1 - step
+            S_prev = tl.load(sh_base + t * stride_sh_l + s_offs).to(tl.float32)
             alpha = tl.exp(tl.load(g_base + t).to(tl.float32))
             beta = tl.load(b_base + t).to(tl.float32)
             k_t = tl.load(k_base + t * stride_l + offs).to(tl.float32)
@@ -297,18 +301,14 @@ try:
             q_t = tl.load(q_base + t * stride_l + offs).to(tl.float32)
             do_t = tl.load(do_base + t * stride_l + offs).to(tl.float32)
 
-            dq_t = tl.sum(S * do_t[None, :], axis=1)
-            dS = dS + q_t[:, None] * do_t[None, :]
-
-            # Recover S_decayed from S: S = S_decayed + k * beta * (v - S_decayed^T k)
-            # => S^T k = (1 - beta * ||k||^2) * (S_decayed^T k) + beta * ||k||^2 * v
-            k_norm2 = tl.sum(k_t * k_t, axis=0)
-            sk = tl.sum(S * k_t[:, None], axis=0)
-            v_hat = (sk - beta * k_norm2 * v_t) / (1.0 - beta * k_norm2 + 1.0e-12)
+            S_decayed = alpha * S_prev
+            v_hat = tl.sum(S_decayed * k_t[:, None], axis=0)
             err = v_t - v_hat
             delta = beta * err
-            S_decayed = S - k_t[:, None] * delta[None, :]
-            S_prev = S_decayed / (alpha + 1.0e-12)
+            S_t = S_decayed + k_t[:, None] * delta[None, :]
+
+            dq_t = tl.sum(S_t * do_t[None, :], axis=1)
+            dS = dS + q_t[:, None] * do_t[None, :]
 
             ddelta = tl.sum(dS * k_t[:, None], axis=0)
             dk_t = tl.sum(dS * delta[None, :], axis=1)
@@ -320,7 +320,6 @@ try:
             dS_decayed = dS + k_t[:, None] * dv_hat[None, :]
             dg_t = alpha * tl.sum(dS_decayed * S_prev)
             dS = alpha * dS_decayed
-            S = S_prev
 
             tl.store(dq_base + t * stride_l + offs, dq_t)
             tl.store(dk_base + t * stride_l + offs, dk_t)
@@ -472,6 +471,7 @@ class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
         dv_3d = torch.empty_like(v_3d)
         dg_2d = torch.empty_like(g_2d)
         db_2d = torch.empty_like(b_2d)
+        s_hist = torch.empty((BH, L, D, D), device=q.device, dtype=torch.bfloat16 if q.dtype != torch.float32 else torch.float32)
 
         _chunked_bwd_parallel_kernel[(num_chunks, BH)](
             q_3d,
@@ -482,6 +482,7 @@ class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
             do_3d,
             s_chunk,
             ds_chunk,
+            s_hist,
             dq_3d,
             dk_3d,
             dv_3d,
@@ -492,6 +493,8 @@ class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
             g_2d.stride(0),
             s_chunk.stride(0),
             s_chunk.stride(1),
+            s_hist.stride(0),
+            s_hist.stride(1),
             D=D,
             CHUNK_SIZE=cs,
         )
