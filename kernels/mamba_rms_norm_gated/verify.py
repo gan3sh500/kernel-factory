@@ -76,8 +76,10 @@ def main() -> int:
             )
         )
 
-        # 3. Compile mode (fullgraph=True when GPU supports compiling this dtype)
-        bf16_ok = (dtype != torch.bfloat16) or (device == "cuda" and torch.cuda.is_bf16_supported())
+        # 3. Compile mode (fullgraph=True when GPU supports native bf16, i.e., SM >= 8.0)
+        bf16_ok = (dtype != torch.bfloat16) or (
+            device == "cuda" and torch.cuda.get_device_capability()[0] >= 8
+        )
         if device == "cuda" and hasattr(torch, "compile") and bf16_ok:
             comp_y = compiled_fn(x, weight, gate=gate, group_size=group_size)
             comp_note = "fullgraph"
