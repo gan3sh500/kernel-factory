@@ -67,21 +67,25 @@ def gaps(
     trending: bool = typer.Option(True, "--trending/--no-trending", help="Scan trending models on HF Hub."),
     limit: int = typer.Option(10, "--limit", "-n", help="Number of trending models to scan."),
     org: str = typer.Option("kernels-community", "--org", help="HF kernel org to check for existing kernels."),
+    missing_only: bool = typer.Option(True, "--missing-only/--all", help="Show only ops with no existing Hub kernel."),
+    min_downloads: int = typer.Option(10_000, "--min-downloads", help="Ignore models with fewer downloads than this."),
     json_output: bool = typer.Option(False, "--json", help="Output structured JSON."),
 ) -> None:
-    """Identify and rank missing kernel operations across HF models."""
+    """Identify and rank genuinely missing, high-bottleneck kernel ops in popular HF models."""
     targets = [fetch_model_metadata(model)] if model else fetch_trending_models(limit=limit)
+    effective_min_dl = 0 if model else min_downloads
     scanned = [scan_model(t) for t in targets]
     known = fetch_existing_kernels(orgs=(org,))
-    report = build_gap_report(scanned, known)
+    report = build_gap_report(scanned, known, missing_only=missing_only, min_downloads=effective_min_dl)
 
     if json_output:
         typer.echo(report.model_dump_json(indent=2))
         return
 
-    table = Table(title="Kernel Gap Report", show_header=True, header_style="bold")
+    table = Table(title="Kernel Gap Report (Missing × Bottleneck × Popularity)", show_header=True, header_style="bold")
     table.add_column("Score", justify="right")
     table.add_column("Op Family")
+    table.add_column("Impact")
     table.add_column("Status")
     table.add_column("Models", justify="right")
     table.add_column("Downloads", justify="right")
@@ -89,9 +93,11 @@ def gaps(
 
     for g in report.gaps:
         style = "red" if g.status == "missing" else ("yellow" if g.status == "hub_exists_not_wired" else "green")
+        tier_style = "bold red" if g.bottleneck_tier == "high" else ("yellow" if g.bottleneck_tier == "medium" else "dim")
         table.add_row(
             f"{g.priority_score:.2f}",
             g.op_family,
+            f"[{tier_style}]{g.bottleneck_tier} ({g.est_time_pct})[/{tier_style}]",
             f"[{style}]{g.status}[/{style}]",
             str(g.model_count),
             f"{g.total_downloads:,}",

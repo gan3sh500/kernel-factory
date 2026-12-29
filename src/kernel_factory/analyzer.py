@@ -19,15 +19,56 @@ from kernel_factory.models import GapItem, GapReport, ModelScanResult, OpCandida
 
 # Ordered pattern table mapping class names to canonical kernelizable op families.
 OP_FAMILY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("gated_delta_net", re.compile(r"gateddeltanet|deltanet|linearattention|gla", re.IGNORECASE)),
+    ("sparse_attention", re.compile(r"sparse.*attention|qsa|nsa|dsa", re.IGNORECASE)),
+    ("grouped_topk_router", re.compile(r"topkrouter|moegate|router", re.IGNORECASE)),
+    ("qk_norm_rope", re.compile(r"qknorm", re.IGNORECASE)),
+    ("gated_attn_norm", re.compile(r"gatedattention|gated.*norm", re.IGNORECASE)),
     ("rms_norm", re.compile(r"rmsnorm|rms_norm", re.IGNORECASE)),
     ("layer_norm", re.compile(r"layernorm|layer_norm|groupnorm", re.IGNORECASE)),
     ("rotary_embedding", re.compile(r"rotary|rope", re.IGNORECASE)),
-    ("moe", re.compile(r"moe|sparse.*block|router|expert", re.IGNORECASE)),
-    ("ssm_mamba", re.compile(r"mamba|ssm|gateddeltanet|linearattention|gla", re.IGNORECASE)),
+    ("moe", re.compile(r"moe|sparse.*block|expert", re.IGNORECASE)),
+    ("ssm_mamba", re.compile(r"mamba|ssm", re.IGNORECASE)),
     ("flash_attention", re.compile(r"attention|mla|sdpa", re.IGNORECASE)),
     ("fused_mlp", re.compile(r"mlp|swiglu|geglu|ffn|feedforward", re.IGNORECASE)),
     ("activation", re.compile(r"silu|gelu|act|activation", re.IGNORECASE)),
 ]
+
+# Estimated fraction of end-to-end model time & bottleneck weight (tier, est_time_pct, weight).
+OP_FAMILY_BOTTLENECK: dict[str, tuple[str, str, float]] = {
+    "gated_delta_net": ("high", "35-55%", 3.0),
+    "sparse_attention": ("high", "30-50%", 3.0),
+    "flash_attention": ("high", "30-50%", 3.0),
+    "moe": ("high", "40-60%", 3.0),
+    "ssm_mamba": ("high", "35-55%", 3.0),
+    "fused_mlp": ("high", "25-35%", 2.5),
+    "grouped_topk_router": ("medium", "5-12%", 1.5),
+    "qk_norm_rope": ("medium", "5-10%", 1.5),
+    "gated_attn_norm": ("medium", "4-8%", 1.2),
+    "rms_norm": ("low", "2-5%", 0.8),
+    "layer_norm": ("low", "2-5%", 0.8),
+    "rotary_embedding": ("low", "2-5%", 0.8),
+    "activation": ("low", "1-3%", 0.5),
+}
+
+# Known multi-op Hub kernel bundles so we don't report already-bundled ops as missing.
+BUNDLE_COVERAGE: dict[str, set[str]] = {
+    "liger_kernels": {"rms_norm", "layer_norm", "rotary_embedding", "fused_mlp"},
+    "mamba_ssm": {"ssm_mamba"},
+    "flash_attn2": {"flash_attention"},
+    "flash_attn3": {"flash_attention"},
+    "flash_attn4": {"flash_attention"},
+    "megablocks": {"moe"},
+    "scattermoe": {"moe"},
+    "sonic_moe": {"moe"},
+    "triton_moe": {"moe"},
+    "moe_new_models": {"moe"},
+    "rotary": {"rotary_embedding"},
+    "rmsnorm": {"rms_norm"},
+    "layer_norm": {"layer_norm"},
+    "triton_layer_norm": {"layer_norm"},
+    "activation": {"activation"},
+}
 
 
 def normalize_op_name(name: str) -> str:
@@ -186,7 +227,7 @@ def scan_model(model: HubModelSummary, token: str | None = None) -> ModelScanRes
 
 
 def _match_existing_hub_repos(op_family: str, known_repos: list[str]) -> list[str]:
-    """Find existing Hub kernel repos that likely match an op family."""
+    """Find existing Hub kernel repos (including multi-op bundles) that cover an op family."""
     tokens = set(op_family.split("_"))
     matches: list[str] = []
     for repo in known_repos:
@@ -194,16 +235,30 @@ def _match_existing_hub_repos(op_family: str, known_repos: list[str]) -> list[st
         repo_tokens = set(repo_norm.split("_"))
         if op_family in repo_norm or (tokens and tokens.issubset(repo_tokens)):
             matches.append(repo)
+            continue
+        for bundle_key, covered_ops in BUNDLE_COVERAGE.items():
+            if bundle_key in repo_norm and op_family in covered_ops:
+                matches.append(repo)
+                break
     return matches
 
 
 def build_gap_report(
     scanned_models: list[ModelScanResult],
     known_kernel_repos: list[str],
+    missing_only: bool = True,
+    min_downloads: int = 0,
 ) -> GapReport:
-    """Aggregate scanned models into a prioritized kernel gap report."""
+    """Aggregate scanned models into a prioritized kernel gap report.
+
+    Prioritizes:
+    1. Genuinely missing kernels (no existing Hub repo or bundle)
+    2. High-bottleneck ops (large % of model training/inference time)
+    3. Popular models (high downloads/likes)
+    """
+    filtered_models = [m for m in scanned_models if m.downloads >= min_downloads]
     grouped: dict[str, dict] = {}
-    for m in scanned_models:
+    for m in filtered_models:
         seen_in_model: set[str] = set()
         for op in m.ops:
             key = op.op_family
@@ -239,11 +294,17 @@ def build_gap_report(
         else:
             status = "missing"
 
+        if missing_only and status != "missing":
+            continue
+
+        tier, est_pct, bottleneck_weight = OP_FAMILY_BOTTLENECK.get(
+            entry["op_family"], ("medium", "5-15%", 1.0)
+        )
         model_count = len(entry["models"])
-        # Prioritize missing ops that appear across many popular models.
-        status_weight = 2.0 if status == "missing" else (1.0 if status == "hub_exists_not_wired" else 0.1)
+        # Priority = (1) Missingness * (2) Bottleneck impact * (3) Popularity
+        status_weight = 5.0 if status == "missing" else (0.5 if status == "hub_exists_not_wired" else 0.05)
         popularity = math.log10(entry["total_downloads"] + 10) + 0.5 * math.log10(entry["total_likes"] + 10)
-        score = round(status_weight * model_count * popularity, 2)
+        score = round(status_weight * bottleneck_weight * model_count * popularity, 2)
 
         gaps.append(
             GapItem(
@@ -255,13 +316,15 @@ def build_gap_report(
                 total_likes=entry["total_likes"],
                 existing_hub_repos=existing,
                 status=status,
+                bottleneck_tier=tier,
+                est_time_pct=est_pct,
                 priority_score=score,
             )
         )
 
     gaps.sort(key=lambda g: g.priority_score, reverse=True)
     return GapReport(
-        scanned_models=scanned_models,
+        scanned_models=filtered_models,
         known_kernel_repos=known_kernel_repos,
         gaps=gaps,
     )

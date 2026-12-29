@@ -57,14 +57,27 @@ def test_build_gap_report_ranking() -> None:
             ops=ops,
         )
     ]
-    report = build_gap_report(scanned, known_kernel_repos=["kernels-community/rotary-embedding"])
+    report = build_gap_report(
+        scanned,
+        known_kernel_repos=["kernels-community/rotary-embedding"],
+        missing_only=False,
+    )
     by_family = {g.op_family: g for g in report.gaps}
 
     assert by_family["rms_norm"].status == "wired"
     assert by_family["rotary_embedding"].status == "hub_exists_not_wired"
     assert by_family["fused_mlp"].status == "missing"
-    # Missing op should outrank wired op
+    # Missing high-bottleneck op should outrank wired op
     assert by_family["fused_mlp"].priority_score > by_family["rms_norm"].priority_score
+
+    # missing_only=True should filter out wired and hub_exists_not_wired
+    missing_report = build_gap_report(
+        scanned,
+        known_kernel_repos=["kernels-community/rotary-embedding", "kernels-community/liger-kernels"],
+        missing_only=True,
+    )
+    # liger-kernels covers fused_mlp, so nothing should remain missing
+    assert missing_report.gaps == []
 
 
 def test_scaffold_kernel_triton(tmp_path: Path) -> None:

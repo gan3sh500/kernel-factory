@@ -43,6 +43,8 @@ class GapItem(BaseModel):
     total_likes: int = 0
     existing_hub_repos: list[str] = Field(default_factory=list)
     status: Literal["missing", "hub_exists_not_wired", "wired"] = "missing"
+    bottleneck_tier: Literal["high", "medium", "low"] = "medium"
+    est_time_pct: str = "5-15%"
     priority_score: float = 0.0
 
 
