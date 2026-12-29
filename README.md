@@ -16,10 +16,14 @@ All kernels are verified across **Inference**, **Training (fwd+bwd)**, and **`to
 
 | Kernel | Workload | Eager PyTorch | Inference | Compile (`fullgraph`) | Training (fwd+bwd) |
 | :--- | :--- | ---: | ---: | ---: | ---: |
-| `mamba_rms_norm_gated` | `(4, 512, 4096)`, `g=512` | 1.784 ms | **0.252 ms (7.1x)** | **0.254 ms (7.0x)** | **0.670 ms (9.9x)** |
-| `fused_grouped_topk_router` | Prefill `4096 × 128e, k=6` (Nemotron-3) | 0.330 ms | **0.031 ms (10.7x)** | **0.030 ms (11.1x)** | **0.045 ms (8.1x)** |
+| `gated_delta_net` | Prefill `4 × 8 × 512 × 64` (DeltaNet / Qwen3-Next) | 164.28 ms | **0.604 ms (271.9x)** | **0.605 ms (271.4x)** | **2.413 ms (364.0x)** |
+| `gated_delta_net` | Prefill `4 × 8 × 256 × 64` (DeltaNet / Qwen3-Next) | 78.87 ms | **0.315 ms (250.1x)** | **0.315 ms (250.1x)** | **1.248 ms (352.9x)** |
+| `fused_qk_norm_rope` | Prefill `4 × 512`, GQA `32q/8k × 128` (Qwen3) | 2.449 ms | **0.220 ms (11.1x)** | **0.221 ms (11.1x)** | **1.011 ms (8.2x)** |
+| `fused_qk_norm_rope` | Decode `1 × 1`, GQA `32q/8k × 128` (Qwen3) | 0.082 ms | **0.006 ms (13.3x)** | **0.006 ms (13.3x)** | **0.038 ms (33.9x)** |
 | `fused_grouped_topk_router` | Prefill `4096 × 256e, k=8` (DeepSeek-V3) | 0.420 ms | **0.026 ms (16.4x)** | **0.027 ms (15.8x)** | **0.043 ms (10.7x)** |
+| `fused_grouped_topk_router` | Prefill `4096 × 128e, k=6` (Nemotron-3) | 0.330 ms | **0.031 ms (10.7x)** | **0.030 ms (11.1x)** | **0.045 ms (8.1x)** |
 | `fused_grouped_topk_router` | Decode `1 × 128e, k=6` | 0.064 ms | **0.006 ms (10.3x)** | **0.006 ms (10.3x)** | **0.012 ms (7.0x)** |
+| `mamba_rms_norm_gated` | `(4, 512, 4096)`, `g=512` | 1.784 ms | **0.252 ms (7.1x)** | **0.254 ms (7.0x)** | **0.670 ms (9.9x)** |
 
 ## Quickstart
 
