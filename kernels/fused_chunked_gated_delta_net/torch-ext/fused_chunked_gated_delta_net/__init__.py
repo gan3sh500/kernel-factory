@@ -341,7 +341,8 @@ try:
         dw_ptr,
         du_ptr,
         dg_part_ptr,
-        dk_ptr,
+        dk_in_ptr,
+        dk_out_ptr,
         dv_ptr,
         dg_ptr,
         dbeta_ptr,
@@ -365,7 +366,8 @@ try:
         u_base = u_ptr + bh * stride_bh_l
         dw_base = dw_ptr + bh * stride_bh_l
         du_base = du_ptr + bh * stride_bh_l
-        dk_base = dk_ptr + bh * stride_bh_l
+        dki_base = dk_in_ptr + bh * stride_bh_l
+        dko_base = dk_out_ptr + bh * stride_bh_l
         dv_base = dv_ptr + bh * stride_bh_l
         b_base = beta_ptr + bh * stride_g_bh
         gc_base = g_cum_ptr + bh * stride_g_bh
@@ -417,11 +419,11 @@ try:
         dbeta_A = tl.sum(dA_decay * kk, axis=1)
         tl.store(db_base + t_start + offs_c, (dbeta_u + dbeta_w + dbeta_A).to(in_dtype))
 
-        dk_1 = tl.load(dk_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :]).to(tl.float32)
+        dk_1 = tl.load(dki_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :]).to(tl.float32)
         dk_w = (b_c * tl.exp(G_c))[:, None] * d_rhs_w
         d_kk = dA_decay * b_c[:, None]
         dk_A = tl.dot((d_kk + tl.trans(d_kk)).to(in_dtype), k_raw).to(tl.float32)
-        tl.store(dk_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], (dk_1 + dk_w + dk_A).to(in_dtype))
+        tl.store(dko_base + (t_start + offs_c)[:, None] * stride_l + offs_d[None, :], (dk_1 + dk_w + dk_A).to(in_dtype))
 
         dG_part = tl.load(dgp_base + t_start + offs_c)
         dG_w = tl.sum(d_rhs_w * ((b_c * tl.exp(G_c))[:, None] * k_f32), axis=1)
@@ -603,6 +605,7 @@ class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
             CHUNK_SIZE=cs,
         )
 
+        dk_out_3d = torch.empty_like(k_3d)
         _chunked_bwd_wy_kernel[(num_chunks, BH)](
             k_3d,
             v_3d,
@@ -614,6 +617,7 @@ class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
             du_3d,
             dg_part,
             dk_3d,
+            dk_out_3d,
             dv_3d,
             dg_2d,
             db_2d,
@@ -626,7 +630,7 @@ class _FusedChunkedGatedDeltaNetFn(torch.autograd.Function):
         )
         return (
             dq_3d.view_as(q),
-            dk_3d.view_as(k),
+            dk_out_3d.view_as(k),
             dv_3d.view_as(v),
             dg_2d.view_as(g),
             db_2d.view_as(beta),
