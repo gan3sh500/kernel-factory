@@ -1,0 +1,10 @@
+[general]
+name = "fused-adaln-zero"
+version = 1
+backends = ["cuda"]
+
+[general.hub]
+repo-id = "gan3sh500/fused-adaln-zero"
+
+[torch]
+src = ["torch-ext/fused_adaln_zero"]
