@@ -6,6 +6,7 @@ speedup reflects true end-to-end wall-clock time (Amdahl's Law included).
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -31,17 +32,21 @@ from fused_chunked_gated_delta_net import fused_chunked_gated_delta_net_inferenc
 from fused_qk_norm_rope import fused_qk_norm_rope_inference, fused_qk_norm_rope_training
 from gated_delta_net import gated_delta_net_training
 
-# Import exact PyTorch references
-sys.path.insert(0, str(ROOT / "kernels" / "gated_delta_net"))
-from reference import reference_forward as ref_gdn  # noqa: E402
+def _load_mod(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
-sys.path.pop(0)
-sys.path.insert(0, str(ROOT / "kernels" / "fused_block_sparse_attention"))
-from reference import make_causal_block_indices, reference_forward as ref_bsa  # noqa: E402
 
-sys.path.pop(0)
-sys.path.insert(0, str(ROOT / "kernels" / "fused_qk_norm_rope"))
-from reference import reference_forward as ref_qkr  # noqa: E402
+_gdn_ref = _load_mod("gdn_ref", ROOT / "kernels" / "gated_delta_net" / "reference.py")
+_bsa_ref = _load_mod("bsa_ref", ROOT / "kernels" / "fused_block_sparse_attention" / "reference.py")
+_qkr_ref = _load_mod("qkr_ref", ROOT / "kernels" / "fused_qk_norm_rope" / "reference.py")
+
+ref_gdn = _gdn_ref.reference_forward
+ref_bsa = _bsa_ref.reference_forward
+make_causal_block_indices = _bsa_ref.make_causal_block_indices
+ref_qkr = _qkr_ref.reference_forward
 
 
 class SwiGLUMLP(nn.Module):
