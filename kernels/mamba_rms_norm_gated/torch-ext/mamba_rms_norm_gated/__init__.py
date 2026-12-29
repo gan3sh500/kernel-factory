@@ -10,6 +10,17 @@ try:
     import triton
     import triton.language as tl
 
+    @triton.autotune(
+        configs=[
+            triton.Config({}, num_warps=1, num_stages=2),
+            triton.Config({}, num_warps=2, num_stages=2),
+            triton.Config({}, num_warps=2, num_stages=3),
+            triton.Config({}, num_warps=4, num_stages=2),
+            triton.Config({}, num_warps=4, num_stages=3),
+            triton.Config({}, num_warps=8, num_stages=2),
+        ],
+        key=["group_size", "HAS_GATE", "SAVE_RSTD"],
+    )
     @triton.jit
     def _mamba_rms_norm_gated_fwd_kernel(
         x_ptr,
@@ -53,6 +64,15 @@ try:
         y = x * rstd * w
         tl.store(y_ptr + y_off, y, mask=mask)
 
+    @triton.autotune(
+        configs=[
+            triton.Config({}, num_warps=2, num_stages=2),
+            triton.Config({}, num_warps=4, num_stages=2),
+            triton.Config({}, num_warps=4, num_stages=3),
+            triton.Config({}, num_warps=8, num_stages=2),
+        ],
+        key=["group_size", "HAS_GATE"],
+    )
     @triton.jit
     def _mamba_rms_norm_gated_bwd_kernel(
         dy_ptr,
