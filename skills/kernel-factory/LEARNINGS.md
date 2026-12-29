@@ -49,3 +49,5 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 | `fused_adaln_zero` | L4 | bf16 | `2 × 4096 × 3072` | **0.429 ms (9.1x)** | **78.2% L4 peak** | **1.619 ms (5.8x)** | DiT / Qwen-Image-2.1 / LTX-2.5; compile 9.1x |
 | `fused_mrope_3d` | L4 | bf16 | `1 × 4096`, `32q/8k × 128` | **0.410 ms (9.0x)** | **68.3% L4 peak** | **1.532 ms (6.5x)** | Qwen4-VL / LTX-2.5 3D RoPE; compile 8.9x |
 | `fused_chunked_gated_delta_net` | L4 | bf16 | `4 × 8 × 2048 × 64` | **0.318 ms (2166x)** | — | **0.543 ms (2.6x vs FLA)** | `CHUNK_SIZE=64` + bf16 Tensor Cores: **1.29x faster than FLA (`0.411 ms`)** infer; 1.20x at 32K infer; 0.99x at 32K train |
+| `fused_group_norm_silu` | L4 | bf16 | `1 × 256 × 256 × 256` / `512 × 128 × 128` | **0.597 ms (3.9x)** / **0.270 ms (2.9x)** | 56.2% / 62.1% | **1.935 ms (2.8x)** / **0.857 ms (2.5x)** | Zero-bug first run; FLUX / SD3.5 / Wan2.1 / LTX-2.5 VAE |
+| `fused_mla_qk_rope` | L4 | bf16 | `1 × 2048 × 32` / Decode `B=1` | **0.468 ms (1.8x)** / **0.0072 ms (6.6x)** | 65.9% (prefill) | **1.877 ms (1.4x)** / **0.0338 ms (11.1x)** | Zero-bug first run; DeepSeek-V3 MLA decoupled RoPE + concat |

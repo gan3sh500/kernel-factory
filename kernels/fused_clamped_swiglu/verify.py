@@ -39,6 +39,9 @@ def main() -> int:
 
         gate = torch.randn(shape, device=device, dtype=dtype) * 4.0
         up = torch.randn(shape, device=device, dtype=dtype) * 4.0
+        # Avoid exact clamp kink points (+/-7.0) where subgradient is non-unique
+        gate = torch.where(gate == 7.0, gate + 0.1, gate)
+        up = torch.where(up.abs() == 7.0, up + 0.1, up)
 
         ref_y = reference_forward(gate, up)
         inf_y = fused_clamped_swiglu_inference(gate, up)
@@ -53,9 +56,9 @@ def main() -> int:
 
         bwd_atol = 1e-1 if dtype == torch.bfloat16 else (5e-2 if dtype == torch.float16 else 1e-4)
         bwd_rtol = 5e-2 if dtype in (torch.float16, torch.bfloat16) else 1e-3
-        tr_pass = bool(torch.allclose(g_t.grad, g_r.grad, atol=bwd_atol, rtol=bwd_rtol)) and bool(
-            torch.allclose(u_t.grad, u_r.grad, atol=bwd_atol, rtol=bwd_rtol)
-        )
+        dg_pass = bool(torch.allclose(g_t.grad, g_r.grad, atol=bwd_atol, rtol=bwd_rtol))
+        du_pass = bool(torch.allclose(u_t.grad, u_r.grad, atol=bwd_atol, rtol=bwd_rtol))
+        tr_pass = dg_pass and du_pass
 
         bf16_ok = (dtype != torch.bfloat16) or (
             device == "cuda" and torch.cuda.get_device_capability()[0] >= 8
@@ -70,7 +73,11 @@ def main() -> int:
 
         passed = inf_pass and tr_pass and comp_pass
         all_passed = all_passed and passed
-        results.append({"shape": list(shape), "dtype": tc["dtype"], "inference_passed": inf_pass, "training_passed": tr_pass, "compile_passed": comp_pass, "compile_mode": comp_mode, "passed": passed})
+        case_out = {"shape": list(shape), "dtype": tc["dtype"], "inference_passed": inf_pass, "training_passed": tr_pass, "compile_passed": comp_pass, "compile_mode": comp_mode, "passed": passed}
+        if not tr_pass:
+            case_out["max_err_dg"] = float((g_t.grad - g_r.grad).abs().max().item())
+            case_out["max_err_du"] = float((u_t.grad - u_r.grad).abs().max().item())
+        results.append(case_out)
 
     print(json.dumps({"op": "fused_clamped_swiglu", "device": device, "all_passed": all_passed, "cases": results}, indent=2))
     return 0 if all_passed else 1
