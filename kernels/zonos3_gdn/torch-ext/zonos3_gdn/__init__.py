@@ -304,7 +304,7 @@ def _zonos3_gdn_core_fake(
     norm_weight: torch.Tensor,
     norm_eps: float,
 ) -> torch.Tensor:
-    return torch.empty_like(v)
+    return v.new_empty(v.shape)
 
 
 def zonos3_gdn_compile(
