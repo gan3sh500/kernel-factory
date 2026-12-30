@@ -10,6 +10,7 @@ Use the `kf` CLI (installed from `kernel-factory`) to discover missing Hugging F
 > **IMPORTANT — Self-Improvement Rule:**
 > 1. **Before writing any kernel**, read `skills/kernel-factory/LEARNINGS.md` to apply all proven optimization patterns, roofline rules, and hardware quirks.
 > 2. **After verifying & benchmarking**, append any new findings (roofline numbers, winning configs, hardware gotchas, failed ideas) to `skills/kernel-factory/LEARNINGS.md` so future kernels improve from past experience.
+> 3. **Before opening any upstream PR** (`transformers`, `diffusers`, `peft`, `trl`, `verl`), read and follow `skills/kernel-factory/PR_CHECK.md` (check open issues/PRs, respect pure-PyTorch vs. HF Kernels Hub boundaries, verify real E2E impact, and align with maintainers first).
 
 ## Workflow
 
