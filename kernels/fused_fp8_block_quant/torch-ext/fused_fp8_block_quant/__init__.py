@@ -44,8 +44,7 @@ try:
 
         amax = tl.maximum(tl.max(tl.abs(x), axis=1), 1e-12)
         scale = amax / 448.0
-        inv_scale = 1.0 / scale
-        q = tl.minimum(tl.maximum(x * inv_scale[:, None], -448.0), 448.0).to(tl.float8e4nv)
+        q = tl.minimum(tl.maximum(x / scale[:, None], -448.0), 448.0).to(tl.float8e4nv)
 
         tl.store(q_ptr + ptrs, q, mask=mask_b[:, None])
         tl.store(s_ptr + offs_b, scale, mask=mask_b)

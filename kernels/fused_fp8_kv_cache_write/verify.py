@@ -49,11 +49,12 @@ def main() -> int:
 
         rkc, rvc, rks, rvs = reference_forward(k, v, *make_caches(), slots)
         ikc, ivc, iks, ivs = fused_fp8_kv_cache_write_inference(k, v, *make_caches(), slots)
+        # 1 ULP in float8_e4m3fn (3 mantissa bits) is 12.5% (rtol=0.15)
         inf_pass = (
             bool(torch.allclose(iks, rks, atol=1e-5, rtol=1e-4))
             and bool(torch.allclose(ivs, rvs, atol=1e-5, rtol=1e-4))
-            and bool(torch.allclose(ikc.float(), rkc.float(), atol=1.0, rtol=1e-2))
-            and bool(torch.allclose(ivc.float(), rvc.float(), atol=1.0, rtol=1e-2))
+            and bool(torch.allclose(ikc.float(), rkc.float(), atol=1.0, rtol=0.15))
+            and bool(torch.allclose(ivc.float(), rvc.float(), atol=1.0, rtol=0.15))
         )
 
         tkc, tvc, tks, tvs = fused_fp8_kv_cache_write_training(k, v, *make_caches(), slots)
@@ -71,7 +72,7 @@ def main() -> int:
         comp_pass = (
             bool(torch.allclose(cks, rks, atol=1e-5, rtol=1e-4))
             and bool(torch.allclose(cvs, rvs, atol=1e-5, rtol=1e-4))
-            and bool(torch.allclose(ckc.float(), rkc.float(), atol=1.0, rtol=1e-2))
+            and bool(torch.allclose(ckc.float(), rkc.float(), atol=1.0, rtol=0.15))
         )
 
         passed = inf_pass and tr_pass and comp_pass

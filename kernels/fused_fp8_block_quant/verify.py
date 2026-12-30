@@ -38,8 +38,9 @@ def main() -> int:
 
         ref_q, ref_s = reference_forward(x, bs)
         inf_q, inf_s = fused_fp8_block_quant_inference(x, bs)
+        # 1 ULP in float8_e4m3fn (3 mantissa bits) is 12.5% (rtol=0.15)
         inf_pass = bool(torch.allclose(inf_s, ref_s, atol=1e-5, rtol=1e-4)) and bool(
-            torch.allclose(inf_q.float(), ref_q.float(), atol=1.0, rtol=1e-2)
+            torch.allclose(inf_q.float(), ref_q.float(), atol=1.0, rtol=0.15)
         )
 
         # STE training mode check
@@ -59,7 +60,7 @@ def main() -> int:
             comp_q, comp_s = fused_fp8_block_quant_compile(x, bs)
             comp_mode = "eager_fallback_bf16_unsupported" if not bf16_ok else "eager"
         comp_pass = bool(torch.allclose(comp_s, ref_s, atol=1e-5, rtol=1e-4)) and bool(
-            torch.allclose(comp_q.float(), ref_q.float(), atol=1.0, rtol=1e-2)
+            torch.allclose(comp_q.float(), ref_q.float(), atol=1.0, rtol=0.15)
         )
 
         passed = inf_pass and tr_pass and comp_pass
