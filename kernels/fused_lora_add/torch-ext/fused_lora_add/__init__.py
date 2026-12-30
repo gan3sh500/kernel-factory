@@ -17,6 +17,7 @@ try:
             triton.Config({"BLOCK_M": 128, "BLOCK_N": 64, "GROUP_M": 8}, num_warps=8, num_stages=3),
         ],
         key=["M", "N", "R"],
+        restore_value=["out_ptr"],
     )
     @triton.jit
     def _lora_add_fwd_kernel(
@@ -26,12 +27,13 @@ try:
         out_ptr,
         M,
         N,
+        R,
         stride_bm,
         stride_hm,
         stride_bn,
         stride_om,
         scaling,
-        R: tl.constexpr,
+        BLOCK_R: tl.constexpr,
         BLOCK_M: tl.constexpr,
         BLOCK_N: tl.constexpr,
         GROUP_M: tl.constexpr,
@@ -49,12 +51,21 @@ try:
 
         offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
         offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
-        offs_r = tl.arange(0, R)
+        offs_r = tl.arange(0, BLOCK_R)
         mask_m = offs_m < M
         mask_n = offs_n < N
+        mask_r = offs_r < R
 
-        h = tl.load(h_ptr + offs_m[:, None] * stride_hm + offs_r[None, :], mask=mask_m[:, None], other=0.0)
-        b_t = tl.load(b_ptr + offs_n[None, :] * stride_bn + offs_r[:, None], mask=mask_n[None, :], other=0.0)
+        h = tl.load(
+            h_ptr + offs_m[:, None] * stride_hm + offs_r[None, :],
+            mask=mask_m[:, None] & mask_r[None, :],
+            other=0.0,
+        )
+        b_t = tl.load(
+            b_ptr + offs_n[None, :] * stride_bn + offs_r[:, None],
+            mask=mask_n[None, :] & mask_r[:, None],
+            other=0.0,
+        )
         base = tl.load(
             base_ptr + offs_m[:, None] * stride_bm + offs_n[None, :],
             mask=mask_m[:, None] & mask_n[None, :],
@@ -84,17 +95,20 @@ def fused_lora_add_inference(
     h: torch.Tensor,
     lora_B: torch.Tensor,
     scaling: float = 2.0,
+    inplace: bool = False,
 ) -> torch.Tensor:
     if not HAS_TRITON or not base_out.is_cuda:
         return _pytorch_fallback(base_out, h, lora_B, scaling)
-    base_c, h_c, b_c = base_out.contiguous(), h.contiguous(), lora_B.contiguous()
+    base_c = base_out if (inplace and base_out.is_contiguous()) else base_out.contiguous()
+    h_c, b_c = h.contiguous(), lora_B.contiguous()
     orig_shape = base_c.shape
     N = orig_shape[-1]
     R = h_c.shape[-1]
     base_2d = base_c.view(-1, N)
     h_2d = h_c.view(-1, R)
     M = base_2d.shape[0]
-    out = torch.empty_like(base_2d)
+    out = base_2d if inplace else torch.empty_like(base_2d)
+    block_r = max(16, triton.next_power_of_2(R))
     _lora_add_fwd_kernel[lambda meta: (triton.cdiv(M, meta["BLOCK_M"]) * triton.cdiv(N, meta["BLOCK_N"]),)](
         base_2d,
         h_2d,
@@ -102,12 +116,13 @@ def fused_lora_add_inference(
         out,
         M,
         N,
+        R,
         base_2d.stride(0),
         h_2d.stride(0),
         b_c.stride(0),
         out.stride(0),
         scaling,
-        R=R,
+        BLOCK_R=block_r,
     )
     return out.view(orig_shape)
 
