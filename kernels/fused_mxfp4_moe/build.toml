@@ -1,0 +1,6 @@
+[general]
+name = "fused_mxfp4_moe"
+backends = ["cuda"]
+
+[torch]
+src = ["torch-ext/fused_mxfp4_moe"]
