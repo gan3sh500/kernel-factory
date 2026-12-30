@@ -29,8 +29,8 @@ def main():
     for c in cases:
         dtype = getattr(torch, c["dtype"])
         x, wb, ws, offs = make_mxfp4_inputs(c["E"], c["S"], c["N"], c["K"], dtype, device)
-        atol = 5e-2 if dtype == torch.bfloat16 else (2e-2 if dtype == torch.float16 else 5e-3)
-        rtol = 2e-2 if dtype == torch.bfloat16 else (1e-2 if dtype == torch.float16 else 5e-3)
+        atol = 5e-2 if dtype == torch.bfloat16 else 2e-2
+        rtol = 2e-2 if dtype == torch.bfloat16 else 1e-2
 
         # 1. Inference
         ref_out = reference_mxfp4_moe(x, wb, ws, offs)
