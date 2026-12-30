@@ -1,0 +1,6 @@
+[general]
+name = "fused_rope_2d_vit"
+universal = true
+
+[torch]
+universal = true

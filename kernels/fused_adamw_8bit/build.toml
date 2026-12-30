@@ -1,0 +1,6 @@
+[general]
+name = "fused_adamw_8bit"
+universal = true
+
+[torch]
+universal = true

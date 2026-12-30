@@ -1,0 +1,6 @@
+[general]
+name = "fused_topk_topp_sampling"
+universal = true
+
+[torch]
+universal = true
