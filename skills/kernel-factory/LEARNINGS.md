@@ -77,6 +77,7 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 | `fused_adamw_8bit` | L4 | bf16 | `64M` / `16M` params | **2.893 ms (26.0x)** / **0.741 ms (25.2x)** | **77.3%** / **75.4%** | — | Pure-Triton 8-bit AdamW (4x less VRAM); `restore_value` required for in-place autotune |
 | `fused_topk_topp_sampling` | L4 | bf16 | `32 × 256K` / `32 × 152K` (`K=64`) | **0.295 ms (20.3x)** / **0.214 ms (15.4x)** | — | — | Zero-bug first run; bit-exact top-k + top-p + Gumbel-max (eliminates full-vocab sort) |
 | `fused_rope_2d_vit` | L4 | bf16 | `1×24×4096×128` / `4×16×1024×64` | **0.496 ms (9.8x)** / **0.207 ms (4.5x)** | 67.7% / 54.1% | **2.141 ms (6.9x)** / **0.476 ms (5.2x)** | Zero-bug first run; FLUX / SigLIP-2 / Pixtral 2D axial RoPE |
+| `fused_mxfp4_moe` | L4 | bf16 | `32e` / `128e 2880×2880` (`GPT-OSS`) | **1.549 ms (43.9x)** / **6.444 ms (42.0x)** | — | **3.246 ms (22.4x)** / **13.702 ms (21.6x)** | On-the-fly E2M1+E8M0 register decode (fwd+bwd dX); **19.5x less VRAM** (`13.5 GB → 0.70 GB`) on L4 (no FP4 HW) |
 
 ---
 
