@@ -70,3 +70,12 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 | `fused_lora_add` | L4 | bf16 | `4096×4096 r=32` / `4096×14336 r=64` | **0.300 ms (8.7x)** / **1.055 ms (8.6x)** | **75.1%** / **75.0%** | **0.780 ms (5.7x)** / **2.981 ms (5.5x)** | Zero-bug first-draft roofline hit; PEFT / TRL / Diffusers LoRA |
 | `fused_cross_entropy_zloss` | L4 | bf16 | `512 × 256K` / `1024 × 100K` | **1.071 ms (22.9x)** / **0.858 ms (20.2x)** | **81.6%** / **79.8%** | **3.726 ms (15.7x)** / **2.993 ms (14.6x)** | Zero-bug first-draft roofline hit; Gemma / OLMo-2; zero `[N, V]` HBM |
 | `fused_geglu` | L4 | bf16 | `2×2048×14336` / `2×2048×9216` | **1.466 ms (6.5x)** / **0.963 ms (6.4x)** | **80.1%** / **78.4%** | **3.988 ms (5.8x)** / **2.576 ms (5.8x)** | Zero-bug first-draft roofline hit; Gemma-3/4 / FLUX; hit 80.1% at 72.3W TDP |
+
+---
+
+## 5. Kernel Discovery Strategies
+1. **Real `torch.profiler` Bottleneck Mining**: Profile 5–10 real steps and sort by CUDA self-time & kernel launch count (>5% time or >500 tiny launches).
+2. **`torch.compile` Graph-Break Mining**: Run `TORCH_LOGS="graph_breaks"` and target ops where Inductor breaks or fails to fuse.
+3. **GitHub Issue Mining**: Search `transformers`, `diffusers`, `trl`, `peft`, `verl` for `"OOM"`, `"slow"`, `"bottleneck"`, `"triton"`.
+4. **Diff `vLLM` / `SGLang` / `TransformerEngine` vs. HF Hub `kernels`**: Port battle-tested C++/CUDA ops missing from HF Hub into clean 3-mode Triton kernels.
+5. **Day-1 arXiv / HF Daily Papers**: Ship verified 3-mode kernels in week 1 when new architectures land in eager PyTorch.
