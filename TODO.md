@@ -7,5 +7,8 @@
 - [x] **`huggingface/transformers` (`fused_adamw_8bit`)**: Audited — already covered by `adamw_8bit` (`bitsandbytes`) and `adamw_torch_8bit` (`torchao.optim.AdamW8bit`).
 
 ## Remaining Upstream Opportunities
-- [ ] **`huggingface/transformers` (`_grouped_mm_fallback`)**: Replace the SM80/SM89 & non-bf16 Python `for`-loop + `offs.tolist()` CPU↔GPU sync fallback in `src/transformers/integrations/moe.py` with `fused_moe_grouped_gemm` (**7.3x** infer / **305.5x** train on L4).
+- [ ] **`huggingface/transformers#40170` (`fused_mxfp4_moe`)**: Published & commented — waiting on `@Rocketknight1` / `@ArthurZucker` for PR placement (`kernels-community/triton_kernels` vs `transformers/integrations/mxfp4.py`).
+- [ ] **`Zonos3SmallGatedDeltaNet` & `Zonos3MiniGatedDeltaNet`** (`huggingface/kernels-community` + `transformers/integrations/hub_kernels.py`): Unmapped `@use_kernel_forward_from_hub` hooks on newly merged Zonos3 models (0 issues, 0 PRs).
+- [ ] **`EsmFold2TriangleMultiplication`** (`hub_kernels.py#L154`): Commented out due to missing backward (`# TODO: No raise on bwd attempts`); 0 open PRs.
+- [ ] **`WeatherNext2*` (6 layers)**: Mapped only to `Mode.INFERENCE` in `hub_kernels.py` — no `Mode.TRAINING` kernels yet.
 - [ ] **Strategy 7 (Longer-term)**: Paper-to-HF-Hub monorepo + custom Triton kernels for novel-op papers (CDLGN / LGN / DWN / LUT-based models).

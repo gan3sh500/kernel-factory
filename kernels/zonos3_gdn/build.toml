@@ -1,0 +1,6 @@
+[general]
+name = "zonos3_gdn"
+backends = ["cuda"]
+
+[torch]
+src = ["torch-ext/zonos3_gdn"]
