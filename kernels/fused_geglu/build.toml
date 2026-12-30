@@ -1,0 +1,6 @@
+[general]
+name = "fused_geglu"
+universal = true
+
+[torch]
+universal = true

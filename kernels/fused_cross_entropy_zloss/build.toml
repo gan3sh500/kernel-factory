@@ -1,0 +1,6 @@
+[general]
+name = "fused_cross_entropy_zloss"
+universal = true
+
+[torch]
+universal = true

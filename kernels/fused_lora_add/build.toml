@@ -1,0 +1,6 @@
+[general]
+name = "fused_lora_add"
+universal = true
+
+[torch]
+universal = true
