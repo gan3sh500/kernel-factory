@@ -70,6 +70,9 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 | `fused_lora_add` | L4 | bf16 | `4096×4096 r=32` / `4096×14336 r=64` | **0.300 ms (8.7x)** / **1.055 ms (8.6x)** | **75.1%** / **75.0%** | **0.780 ms (5.7x)** / **2.981 ms (5.5x)** | Zero-bug first-draft roofline hit; PEFT / TRL / Diffusers LoRA |
 | `fused_cross_entropy_zloss` | L4 | bf16 | `512 × 256K` / `1024 × 100K` | **1.071 ms (22.9x)** / **0.858 ms (20.2x)** | **81.6%** / **79.8%** | **3.726 ms (15.7x)** / **2.993 ms (14.6x)** | Zero-bug first-draft roofline hit; Gemma / OLMo-2; zero `[N, V]` HBM |
 | `fused_geglu` | L4 | bf16 | `2×2048×14336` / `2×2048×9216` | **1.466 ms (6.5x)** / **0.963 ms (6.4x)** | **80.1%** / **78.4%** | **3.988 ms (5.8x)** / **2.576 ms (5.8x)** | Zero-bug first-draft roofline hit; Gemma-3/4 / FLUX; hit 80.1% at 72.3W TDP |
+| `fused_fp8_block_quant` | L4 | bf16 | `4096 × 7168` / `4096 × 4096` | **0.389 ms (12.6x)** / **0.228 ms (11.9x)** | **76.2%** / **74.2%** | — | DeepSeek-V3 / Qwen3 FP8 E4M3; use `x / scale` + `rtol=0.15` (1 FP8 ULP = 12.5%) |
+| `fused_logits_processor` | L4 | bf16 | `32 × 256K` / `32 × 152K` | **0.254 ms (11.9x)** / **0.153 ms (9.6x)** | 64.5% / 63.8% | **0.532 ms (10.7x)** / **0.330 ms (7.7x)** | Zero-bug first run; fused temp + rep + freq penalty for `generate()` |
+| `fused_fp8_kv_cache_write` | L4 | bf16 | `4×8×2048×128` / Decode `B=32` | **0.259 ms (8.7x)** / **0.0072 ms (8.0x)** | 65.4% / — | — | Zero-bug first run; on-the-fly FP8 E4M3 KV-cache quant + scatter (2x less KV VRAM) |
 
 ---
 
