@@ -2,8 +2,9 @@
 
 **Mandatory before writing code for or opening any upstream PR** (e.g., `huggingface/transformers`, `huggingface/diffusers`, `huggingface/peft`, `huggingface/trl`, `verl-project/verl`).
 
-## 1. Check Open Issues & Open PRs First
+## 1. Check Open Issues, Open PRs & Linked PRs First
 - Search **both** open issues and open PRs in the target repo for the feature/op name (e.g. `gh search issues` + `gh search prs`).
+- **Always check linked PRs for every candidate issue** (`gh search prs --repo <owner/repo> "<issue_number>"` across both open and closed PRs, plus timeline/cross-references) **before** recommending, claiming, or writing code for it. Zero comments on an issue does **not** mean it has no PR.
 - Read maintainer comments to understand their preferred design (e.g. thin wrapper around a native PyTorch op vs. external kernel vs. in-tree implementation).
 - Never open a duplicate PR if an existing issue/PR already tracks the feature.
 
