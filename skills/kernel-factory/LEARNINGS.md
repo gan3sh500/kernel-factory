@@ -5,7 +5,8 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 
 ---
 
-## 1. Benchmarking & Roofline Hygiene
+## 1. Benchmarking, Discovery & Roofline Hygiene
+- **Pre-Build In-Tree Framework Audit**: Missing on HF Hub (`kernels-community`) does **not** mean missing in the target framework. Always grep `transformers`, `trl`, `verl`, `peft`, `diffusers`, and `torch.nn.functional` before building (e.g., `trl/kernels/logprob_entropy.py`, `verl/.../lce_cuda.py`, `torchao.optim.AdamW8bit`, and `torch.nn.functional.grouped_mm` already live in-tree). Only build when genuinely missing (like `optim="muon"` in `transformers`) or when the in-tree fallback is a slow Python loop on SM80/SM89 or `fp16`/`fp32` (like `_grouped_mm_fallback`).
 - **Always flush L2 cache between timed iterations**: Modern GPUs have huge L2 caches (L4: 48 MB, A100: 40 MB, H100: 50 MB, L40S/G4: 96 MB). Without a 256 MB L2 flush between CUDA events, ~50 MB tensors stay hot in L2 and report misleading >100% HBM bandwidth (e.g., L4 reported 814 GB/s / 271% of its 300 GB/s DRAM peak before flushing, vs. 196.6 GB/s / 65.5% cold-HBM after flushing).
 - **Use median of per-iteration CUDA events** (excluding the flush) to eliminate OS/driver jitter.
 - **Always log GPU clocks, power draw, and temperature** before and after benchmarking (`nvidia-smi --query-gpu=clocks.sm,clocks.mem,power.draw,power.limit,temperature.gpu`). Low-TDP GPUs (T4: 70W, L4: 72W) can hit their power limit under sustained load.

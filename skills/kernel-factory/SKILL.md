@@ -23,7 +23,9 @@ kf scan --model <org/model-name> --json
 ```
 
 Pick the highest-priority `status: "missing"` operation (or `"hub_exists_not_wired"` if the user wants to wire an existing kernel with `@use_kernel_forward_from_hub`).
-**Always verify Hub-wide** (all repos tagged `kernels`, not just `kernels-community`, plus multi-op bundles like `liger-kernels` or `mamba-ssm`) that the op is genuinely missing before scaffolding.
+**Pre-Build Audit Gate (Mandatory before scaffolding):**
+1. **Hub-wide check**: Verify across all HF Hub repos tagged `kernels` (not just `kernels-community`), plus `liger-kernel`, `fla`, and `flash-attn`.
+2. **In-tree framework check**: Grep the target framework repo(s) (`transformers`, `trl`, `verl`, `peft`, `diffusers`, `torch.nn.functional`) for existing in-tree Triton/CUDA kernels or native PyTorch ops (e.g., `trl/kernels/`, `verl/workers/kernel/`, `transformers/integrations/moe.py`, `torchao.optim`). Only proceed if the op is genuinely missing **or** its in-tree fallback is a slow Python loop on common hardware/dtypes (e.g., `_grouped_mm_fallback` on SM80/SM89 or `fp16`/`fp32`).
 
 ### 2. Scaffold the Kernel Project
 ```bash
