@@ -15,6 +15,7 @@ try:
             triton.Config({"BLOCKS_PER_PROG": 8}, num_warps=8, num_stages=2),
         ],
         key=["BLOCK_SIZE"],
+        restore_value=["p_ptr", "mq_ptr", "ms_ptr", "vq_ptr", "vs_ptr"],
     )
     @triton.jit
     def _adamw_8bit_kernel(
