@@ -1,0 +1,6 @@
+[general]
+name = "fused_fp8_block_quant"
+universal = true
+
+[torch]
+universal = true

@@ -1,0 +1,6 @@
+[general]
+name = "fused_logits_processor"
+universal = true
+
+[torch]
+universal = true

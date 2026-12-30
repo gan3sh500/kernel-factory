@@ -1,0 +1,6 @@
+[general]
+name = "fused_fp8_kv_cache_write"
+universal = true
+
+[torch]
+universal = true
