@@ -73,6 +73,9 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 | `fused_fp8_block_quant` | L4 | bf16 | `4096 × 7168` / `4096 × 4096` | **0.389 ms (12.6x)** / **0.228 ms (11.9x)** | **76.2%** / **74.2%** | — | DeepSeek-V3 / Qwen3 FP8 E4M3; use `x / scale` + `rtol=0.15` (1 FP8 ULP = 12.5%) |
 | `fused_logits_processor` | L4 | bf16 | `32 × 256K` / `32 × 152K` | **0.254 ms (11.9x)** / **0.153 ms (9.6x)** | 64.5% / 63.8% | **0.532 ms (10.7x)** / **0.330 ms (7.7x)** | Zero-bug first run; fused temp + rep + freq penalty for `generate()` |
 | `fused_fp8_kv_cache_write` | L4 | bf16 | `4×8×2048×128` / Decode `B=32` | **0.259 ms (8.7x)** / **0.0072 ms (8.0x)** | 65.4% / — | — | Zero-bug first run; on-the-fly FP8 E4M3 KV-cache quant + scatter (2x less KV VRAM) |
+| `fused_adamw_8bit` | L4 | bf16 | `64M` / `16M` params | **2.893 ms (26.0x)** / **0.741 ms (25.2x)** | **77.3%** / **75.4%** | — | Pure-Triton 8-bit AdamW (4x less VRAM); `restore_value` required for in-place autotune |
+| `fused_topk_topp_sampling` | L4 | bf16 | `32 × 256K` / `32 × 152K` (`K=64`) | **0.295 ms (20.3x)** / **0.214 ms (15.4x)** | — | — | Zero-bug first run; bit-exact top-k + top-p + Gumbel-max (eliminates full-vocab sort) |
+| `fused_rope_2d_vit` | L4 | bf16 | `1×24×4096×128` / `4×16×1024×64` | **0.496 ms (9.8x)** / **0.207 ms (4.5x)** | 67.7% / 54.1% | **2.141 ms (6.9x)** / **0.476 ms (5.2x)** | Zero-bug first run; FLUX / SigLIP-2 / Pixtral 2D axial RoPE |
 
 ---
 
