@@ -86,3 +86,5 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 4. **Diff `vLLM` / `SGLang` / `TransformerEngine` vs. HF Hub `kernels`**: Port battle-tested C++/CUDA ops missing from HF Hub into clean 3-mode Triton kernels.
 5. **Day-1 arXiv / HF Daily Papers**: Ship verified 3-mode kernels in week 1 when new architectures land in eager PyTorch.
 6. **Outer Training-Loop, Loss & Optimizer Auditing**: Look *outside* `modeling_*.py` into the trainer, loss, and optimizer — RL/alignment losses (PPO/GRPO/DPO log-probs + entropy + KL), next-gen optimizers (Muon Newton-Schulz, 8-bit/quantized optimizers), diffusion flow-matching objectives, and PEFT/LoRA adapter merges.
+
+7. **Conference Award / Research-Thread Monorepos + Kernels**: Target NeurIPS/ICML/ICLR Oral & Best Paper threads whose custom ops are brutally slow in eager PyTorch (e.g., **Differentiable Logic & LUT Networks**: LGN/DiffLogic, CDLGN, DWN; **KANs**: FastKAN/ChebyKAN; **Test-Time Training**: TTT/Titans; **1.58-bit Ternary**: BitNet). Ship a clean HF-compatible monorepo for the whole thread backed by fused Triton HF Hub kernels.
