@@ -13,9 +13,10 @@
 - **Do not drop custom Triton/CUDA kernels in-tree** unless maintainers explicitly asked for an in-tree kernel (e.g., `trl/kernels/` or `verl/workers/kernel/`).
 - For `transformers` / `diffusers`, specialized kernels should live on the **HF Kernels Hub** and be wired via `kernels` (`get_kernel` / `@use_kernel_forward_from_hub`).
 
-## 3. Measure Real End-to-End (E2E) Impact First
+## 3. Measure Real End-to-End (E2E) Impact Against the Actual Framework Module
 - Micro-kernel speedups (e.g. 5x–10x on a single op) can vanish under Amdahl's Law inside a full model (e.g. `fused_lora_add` gave 8.7x solo but only +5.2% E2E in PEFT; `fused_group_norm_silu` gave 3.9x solo but only +7% E2E in `AutoencoderKL` VAE decode).
-- Always run a **real E2E model benchmark** (latency + peak VRAM) on GPU before proposing an upstream integration. Only proceed if E2E gain or VRAM savings are clearly meaningful.
+- **Always benchmark against the actual upstream framework class** (e.g. `transformers.models.<model>.modeling_<model>.<Layer>`), **never** a hand-written naive reference loop (e.g. `Zonos3MiniGatedDeltaNet` uses chunked PyTorch `5.02 ms`, not a per-token loop `91 ms`).
+- Always run a **real E2E module/model benchmark** (latency + peak VRAM, eager & `torch.compile`) on GPU before posting numbers on any issue or PR. Only proceed if E2E gain or VRAM savings are clearly meaningful.
 
 ## 4. Engage on Issues Before Opening Cold PRs
 - When a tracking issue exists (e.g., `diffusers#12990`, `transformers#48622`), **comment on the issue first** with:
