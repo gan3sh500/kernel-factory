@@ -267,13 +267,28 @@ async function scanModel() {
 
     const gaps = rows.filter(r => !r[2].includes("b-green"));
     if (gaps.length) {
+      const g0 = gaps[0][0].toLowerCase();
+      const repoSlug = g0.includes("mxfp4") ? "fused-mxfp4-moe" : g0.includes("mlstm") ? "xlstm-mlstm" : g0.includes("gdn") ? "zonos3-gdn" : "fused-moe-grouped-gemm";
+      const layerKey = g0.includes("mlstm") ? "mLSTMBackend" : g0.includes("gdn") ? "GatedDeltaNet" : g0.includes("moe") || g0.includes("mxfp4") ? "MoE" : "RMSNorm";
       snip.style.display = "block";
-      snip.innerHTML = `<h4 style="margin:0 0 6px">Load Missing / Fallback Kernel via <code>kernels</code></h4>
-<pre>from kernels import get_kernel
+      snip.innerHTML = `<h4 style="margin:0 0 6px">Wire a Custom Hub Kernel with <code>KernelConfig</code></h4>
+<pre>from transformers import AutoModelForCausalLM, KernelConfig
 
-# transformers >= 5.25 enables kernels-community defaults automatically.
-# To load a community kernel for an uncovered op on ${id}:
-kernel = get_kernel("thinkpadganesh/${gaps[0][0].toLowerCase().includes("mxfp4") ? "fused-mxfp4-moe" : gaps[0][0].toLowerCase().includes("mlstm") ? "xlstm-mlstm" : gaps[0][0].toLowerCase().includes("gdn") ? "zonos3-gdn" : "fused-moe-grouped-gemm"}")</pre>`;
+# Map a custom Hub kernel to a @use_kernel_forward_from_hub layer:
+kernel_config = KernelConfig(
+    kernel_mapping={
+        "${layerKey}": ("thinkpadganesh/${repoSlug}:&lt;LayerClass&gt;", {"trust_remote_code": True}),
+    }
+)
+model = AutoModelForCausalLM.from_pretrained(
+    "${id}",
+    use_kernels=True,
+    kernel_config=kernel_config,
+)
+
+# For ops without a transformers hook yet, load &amp; call the functional kernel directly:
+# from kernels import get_kernel
+# k = get_kernel("thinkpadganesh/${repoSlug}")</pre>`;
     } else {
       snip.style.display = "none";
     }
