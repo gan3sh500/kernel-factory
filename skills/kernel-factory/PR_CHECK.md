@@ -29,6 +29,12 @@
   - A brief proposal asking how maintainers prefer to wire it
 - Wait for maintainer signal before investing time in a full PR.
 
-## 5. Quality & Style Gates (When Opening a PR)
+## 5. Quality, Edge-Case Hardening & Style Gates (When Opening a PR)
+- **Edge-case test sweep** (must pass before opening any PR, and document any shape/dtype tradeoffs upfront):
+  - Non-multiple / boundary lengths: `L = 1` (decode), `L = 17`, `L = 63`, `L = 65` (not divisible by `CHUNK_SIZE`); for MoE: `S = 0` and empty experts (`offs[e] == offs[e-1]`).
+  - Batch sizes (`B = 1`, odd `B = 3`) and **non-contiguous** transposed/sliced views.
+  - All dtypes (`fp32`, `fp16`, `bf16`) + `torch.autocast` mixed dtypes.
+  - Clean fallback / `can_be_kernelized` guard for CPU, unsupported head dims, or SRAM-limited GPUs (no silent `OutOfResources` crashes).
+  - Run `torch.library.opcheck(op, args)` on every custom op to verify `register_fake`, `register_autograd`, and strides.
 - Run the repo's linter/formatter (`ruff check` / `ruff format --check`), license header checks, and unit tests (CPU + CUDA).
 - Keep the diff minimal, focused, and well-tested with a clean fallback when CUDA/Triton/`kernels` is unavailable.
