@@ -68,7 +68,9 @@ Iterate until:
 - Check `telemetry_before` / `telemetry_after` (`sm_clock_mhz`, `power_draw_w`) to ensure results aren't skewed by thermal/power throttling.
 
 ### 5. Build & Push (Release Gate)
-Only push after verification passes and benchmarks show a clear speedup:
+Only push after:
+- **All 3 modes** (`Mode.INFERENCE`, `Mode.TRAINING` fwd+bwd, `Mode.TORCH_COMPILE` `fullgraph=True`) pass verification across `fp32`/`fp16`/`bf16`.
+- **All 3 modes beat `torch.compile(eager)`** by a clear margin at the kernel level, and show a meaningful **real framework E2E** speedup (or major VRAM unblock) even against `torch.compile`.
 
 ```bash
 kf push ./<op_name> --repo-id <your-org/op-name> --runner hf-jobs --flavor l4x1

@@ -19,7 +19,7 @@
 - Always run the **full 8-cell benchmark matrix** on GPU before posting numbers on any issue or PR, so all benefits *and* downsides are visible upfront:
   - **Inference**: Eager vs `torch.compile(Eager)` vs Fused vs `torch.compile(Fused)` — at both **kernel level** and **real framework E2E** (latency + peak VRAM delta + `max_diff`).
   - **Training (fwd + bwd)**: Eager vs `torch.compile(Eager)` vs Fused vs `torch.compile(Fused)` — at both **kernel level** and **real framework E2E** (latency + peak VRAM delta + gradient `max_diff`).
-  - Only proceed if E2E gain or VRAM savings are clearly meaningful.
+  - **Release / PR Gate**: Every kernel must ship **all 3 modes** (`Inference`, `Training` fwd+bwd, `torch.compile(fullgraph=True)`), and **all 3 modes must beat `torch.compile(eager)`** by a significant margin (ideally showing a clear **E2E** speedup or major VRAM unblock even against `torch.compile`) before pushing or proposing an upstream PR.
 
 ## 4. Engage on Issues Before Opening Cold PRs
 - When a tracking issue exists (e.g., `diffusers#12990`, `transformers#48622`), **comment on the issue first** with:
