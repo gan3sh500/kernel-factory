@@ -92,13 +92,13 @@
       <button class="primary" onclick="scanModel()">Scan Model</button>
     </div>
     <div class="chips">
+      <button class="chip" onclick="pick('thinkingmachines/Inkling-2-Mini')">thinkingmachines/Inkling-2-Mini</button>
       <button class="chip" onclick="pick('openai/gpt-oss-20b')">openai/gpt-oss-20b</button>
       <button class="chip" onclick="pick('NX-AI/xLSTM-7b')">NX-AI/xLSTM-7b</button>
       <button class="chip" onclick="pick('Qwen/Qwen3-30B-A3B')">Qwen/Qwen3-30B-A3B</button>
       <button class="chip" onclick="pick('deepseek-ai/DeepSeek-V3')">deepseek-ai/DeepSeek-V3</button>
       <button class="chip" onclick="pick('Qwen/Qwen2.5-7B-Instruct')">Qwen/Qwen2.5-7B-Instruct</button>
       <button class="chip" onclick="pick('mistralai/Mistral-7B-v0.1')">mistralai/Mistral-7B-v0.1</button>
-      <button class="chip" onclick="pick('allenai/OLMo-2-1124-7B')">allenai/OLMo-2-1124-7B</button>
       <button class="chip" onclick="pick('state-spaces/mamba-2.8b-hf')">state-spaces/mamba-2.8b-hf</button>
     </div>
     <div id="scanStats"></div>
@@ -184,29 +184,40 @@ async function scanModel() {
     const res = await fetch(`https://huggingface.co/${id}/raw/main/config.json`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const cfg = await res.json();
-    const mt = (cfg.model_type || "unknown").toLowerCase();
+    const tc = cfg.text_config || cfg;
+    const vc = cfg.vision_config || null;
+    const mt = (cfg.model_type || tc.model_type || "unknown").toLowerCase();
     const arch = (cfg.architectures || []).join(", ") || "N/A";
     const s = JSON.stringify(cfg).toLowerCase();
     const rows = [];
 
     // 1. Always-present core ops (RMSNorm, RoPE, Attention, Activation)
-    if (cfg.rms_norm_eps !== undefined || !mt.includes("xlstm")) {
-      rows.push(["RMSNorm", `eps=${cfg.rms_norm_eps ?? "1e-6"}`, badge("ok", "Hub Covered"), klink("kernels-community/liger-kernels") + " (<code>LigerRMSNorm</code>)", "Inference + Training (default-on)"]);
+    if (tc.rms_norm_eps !== undefined || !mt.includes("xlstm")) {
+      rows.push(["RMSNorm", `eps=${tc.rms_norm_eps ?? "1e-6"}`, badge("ok", "Hub Covered"), klink("kernels-community/liger-kernels") + " (<code>LigerRMSNorm</code>)", "Inference + Training (default-on)"]);
     }
-    if (cfg.rope_theta !== undefined || cfg.rope_scaling !== undefined || cfg.num_attention_heads) {
-      rows.push(["Rotary Position Emb (RoPE)", `theta=${cfg.rope_theta ?? "10000"}`, badge("ok", "Hub Covered"), klink("kernels-community/liger-kernels") + " / " + klink("kernels-community/rotary"), "Inference + Training (CUDA/XPU/ROCm)"]);
+    if (tc.rope_theta !== undefined || tc.rope_scaling !== undefined || (tc.num_attention_heads && !tc.d_rel)) {
+      rows.push(["Rotary Position Emb (RoPE)", `theta=${tc.rope_theta ?? "10000"}`, badge("ok", "Hub Covered"), klink("kernels-community/liger-kernels") + " / " + klink("kernels-community/rotary"), "Inference + Training (CUDA/XPU/ROCm)"]);
     }
-    if (cfg.num_attention_heads && !mt.includes("mamba") && !mt.includes("xlstm")) {
-      rows.push(["Scaled Dot-Product Attention", `${cfg.num_attention_heads}q / ${cfg.num_key_value_heads ?? cfg.num_attention_heads}kv heads`, badge("ok", "Hub Covered"), klink("kernels-community/flash-attn2") + " / <code>flash-attn3</code> / <code>flash-attn4</code>", "Inference + Training"]);
+    if (tc.d_rel || tc.rel_extent) {
+      rows.push(["Inkling Relative-Distance Attention", `d_rel=${tc.d_rel}, extent=${tc.rel_extent}`, badge("warn", "Custom Op / Hub Hook"), klink("thinkpadganesh/fused-inkling-relative-attention") + " (<code>inkling2_relative_distance</code>)", "46.1x infer, 5.12x E2E prefill / 2.37x E2E train on L4"]);
     }
-    if (cfg.hidden_act) {
-      const act = cfg.hidden_act;
+    if (tc.num_attention_heads && !mt.includes("mamba") && !mt.includes("xlstm")) {
+      rows.push(["Scaled Dot-Product Attention", `${tc.num_attention_heads}q / ${tc.num_key_value_heads ?? tc.num_attention_heads}kv heads`, badge("ok", "Hub Covered"), klink("kernels-community/flash-attn2") + " / <code>flash-attn3</code> / <code>flash-attn4</code>", "Inference + Training"]);
+    }
+    if (tc.hidden_act) {
+      const act = tc.hidden_act;
       rows.push([`Activation (${act})`, `hidden_act=${act}`, badge("ok", "Hub Covered"), klink("kernels-community/activation") + " / " + klink("kernels-community/liger-kernels"), "Inference + Training"]);
+    }
+    if (tc.mlp_gate_softcap || tc.mlp_up_softcap) {
+      rows.push(["Softcapped / Clamped SwiGLU", `gate=${tc.mlp_gate_softcap}, up=${tc.mlp_up_softcap}`, badge("gap", "Unfused in Eager"), klink("thinkpadganesh/fused-clamped-swiglu"), "14.0x infer, 79.1% L4 peak BW"]);
+    }
+    if (tc.sconv_kernel_size) {
+      rows.push(["Short Causal Conv1d", `kernel_size=${tc.sconv_kernel_size}`, badge("ok", "Hub Covered"), klink("kernels-community/causal-conv1d"), "Inference + Training"]);
     }
 
     // 2. Specialized architecture ops & real gaps
-    if (cfg.num_local_experts || cfg.num_experts || cfg.n_routed_experts) {
-      const ne = cfg.num_local_experts || cfg.num_experts || cfg.n_routed_experts;
+    if (tc.num_local_experts || tc.num_experts || tc.n_routed_experts) {
+      const ne = tc.num_local_experts || tc.num_experts || tc.n_routed_experts;
       rows.push(["MoE Softmax Top-K Router", `${ne} experts`, badge("ok", "Hub Covered"), klink("kernels-community/triton-routers") + " (<code>SoftmaxTopKRouter</code>)", "Inference + Training (CUDA)"]);
       rows.push(["MoE Grouped GEMM", `${ne} experts`, badge("warn", "SM90 / Fallback on SM89"), klink("kernels-community/sonic-moe") + " / <code>megablocks</code> · Alt: " + klink("thinkpadganesh/fused-moe-grouped-gemm"), "Native grouped_mm is SM90+; Triton fills SM80/SM89"]);
     }
@@ -215,25 +226,28 @@ async function scanModel() {
       rows.push(["MXFP4 MoE Backward", "4-bit E2M1 + E8M0", badge("gap", "Missing in Hub"), klink("thinkpadganesh/fused-mxfp4-moe") + " (proposed on <code>transformers#40170</code>)", "43.9x infer, 22.4x train, 19.5x less VRAM on L4"]);
     }
     if (mt.includes("xlstm")) {
-      rows.push(["Chunked mLSTM", `heads=${cfg.num_heads}, chunk=${cfg.chunk_size ?? 64}`, badge("gap", "Missing in Hub"), klink("thinkpadganesh/xlstm-mlstm") + " (proposed on <code>kernels-community#1461</code>)", "51.3x op, 1.75x 1.32B infer, 3.35x eager / 1.11x compile train"]);
+      rows.push(["Chunked mLSTM", `heads=${tc.num_heads}, chunk=${tc.chunk_size ?? 64}`, badge("gap", "Missing in Hub"), klink("thinkpadganesh/xlstm-mlstm") + " (proposed on <code>kernels-community#1461</code>)", "51.3x op, 1.75x 1.32B infer, 3.35x eager / 1.11x compile train"]);
     }
     if (mt.includes("mamba")) {
-      rows.push(["Mamba Selective Scan + Conv1d", `d_state=${cfg.state_size ?? 16}`, badge("ok", "Hub Covered"), klink("kernels-community/mamba-ssm") + " + " + klink("kernels-community/causal-conv1d"), "Inference + Training"]);
+      rows.push(["Mamba Selective Scan + Conv1d", `d_state=${tc.state_size ?? 16}`, badge("ok", "Hub Covered"), klink("kernels-community/mamba-ssm") + " + " + klink("kernels-community/causal-conv1d"), "Inference + Training"]);
     }
-    if (mt.includes("zonos") || cfg.linear_num_value_heads) {
-      rows.push(["GatedDeltaNet (GDN)", `v_heads=${cfg.linear_num_value_heads}`, badge("gap", "Unmapped Hook"), klink("kernels-community/fla") + " · Alt: " + klink("thinkpadganesh/zonos3-gdn") + " (<code>kernels-community#1460</code>)", "4.2x-6.5x infer E2E, 4.6x-7.1x train, 1.8x-4.5x vs compile"]);
+    if (mt.includes("zonos") || tc.linear_num_value_heads) {
+      rows.push(["GatedDeltaNet (GDN)", `v_heads=${tc.linear_num_value_heads}`, badge("gap", "Unmapped Hook"), klink("kernels-community/fla") + " · Alt: " + klink("thinkpadganesh/zonos3-gdn") + " (<code>kernels-community#1460</code>)", "4.2x-6.5x infer E2E, 4.6x-7.1x train, 1.8x-4.5x vs compile"]);
     }
-    if (cfg.attn_logit_softcapping || mt.includes("gemma")) {
-      rows.push(["Logit Softcap Attention", `softcap=${cfg.attn_logit_softcapping}`, badge("warn", "FA2 / Eager Fallback"), klink("kernels-community/flash-attn2") + " · Alt: " + klink("thinkpadganesh/fused-softcap-attention"), "39.2x infer / 18.9x train vs eager"]);
+    if (tc.attn_logit_softcapping || tc.final_logit_softcapping || mt.includes("gemma")) {
+      rows.push(["Logit Softcapping", `cap=${tc.attn_logit_softcapping ?? tc.final_logit_softcapping}`, badge("warn", "FA2 / Eager Fallback"), klink("kernels-community/flash-attn2") + " · Alt: " + klink("thinkpadganesh/fused-softcap-attention"), "39.2x infer / 18.9x train vs eager"]);
     }
-    if (cfg.sliding_window) {
-      rows.push(["Sliding Window Attention", `window=${cfg.sliding_window}`, badge("ok", "Hub Covered"), klink("kernels-community/flash-attn2") + " · Alt: " + klink("thinkpadganesh/fused-sliding-window-attention"), "92.4x infer vs eager"]);
+    if (tc.sliding_window || tc.sliding_window_size) {
+      rows.push(["Sliding Window Attention", `window=${tc.sliding_window ?? tc.sliding_window_size}`, badge("ok", "Hub Covered"), klink("kernels-community/flash-attn2") + " · Alt: " + klink("thinkpadganesh/fused-sliding-window-attention"), "92.4x infer vs eager"]);
     }
-    if (cfg.kv_lora_rank || mt.includes("deepseek")) {
-      rows.push(["MLA Flash Attention / RoPE", `kv_lora_rank=${cfg.kv_lora_rank}`, badge("ok", "Hub Covered"), klink("kernels-community/flash-mla") + " · Alt: " + klink("thinkpadganesh/fused-mla-qk-rope"), "Inference + Decode"]);
+    if (tc.kv_lora_rank || mt.includes("deepseek")) {
+      rows.push(["MLA Flash Attention / RoPE", `kv_lora_rank=${tc.kv_lora_rank}`, badge("ok", "Hub Covered"), klink("kernels-community/flash-mla") + " · Alt: " + klink("thinkpadganesh/fused-mla-qk-rope"), "Inference + Decode"]);
     }
     if (s.includes("fp8") || s.includes("finegrained")) {
       rows.push(["Fine-Grained FP8 Quant", "1x128 block FP8", badge("ok", "Hub Covered"), klink("kernels-community/finegrained-fp8") + " / " + klink("kernels-community/deep-gemm"), "Inference (SM89/SM90)"]);
+    }
+    if (vc) {
+      rows.push(["Vision Encoder (2D ViT RoPE)", `${vc.num_hidden_layers ?? "?"}L, hidden=${vc.hidden_size ?? "?"}`, badge("warn", "Often Unfused"), klink("thinkpadganesh/fused-rope-2d-vit"), "9.8x infer / 6.9x train on L4"]);
     }
 
     const covered = rows.filter(r => r[2].includes("b-green")).length;
@@ -242,7 +256,7 @@ async function scanModel() {
 
     stats.innerHTML = `<div class="stats">
       <div class="stat"><div class="k">Model Type</div><div class="v"><code>${mt}</code></div></div>
-      <div class="stat"><div class="k">Hidden / Layers</div><div class="v">${cfg.hidden_size ?? "—"} / ${cfg.num_hidden_layers ?? "—"}</div></div>
+      <div class="stat"><div class="k">Hidden / Layers</div><div class="v">${tc.hidden_size ?? "—"} / ${tc.num_hidden_layers ?? "—"}</div></div>
       <div class="stat"><div class="k">Detected Ops</div><div class="v">${total}</div></div>
       <div class="stat"><div class="k">Hub Kernel Coverage</div><div class="v">${covered}/${total} (${pct}%)</div><div class="cov-bar"><div class="cov-fill" style="width:${pct}%"></div></div></div>
     </div>`;
