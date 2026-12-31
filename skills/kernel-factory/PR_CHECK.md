@@ -16,7 +16,10 @@
 ## 3. Measure Real End-to-End (E2E) Impact Against the Actual Framework Module
 - Micro-kernel speedups (e.g. 5x–10x on a single op) can vanish under Amdahl's Law inside a full model (e.g. `fused_lora_add` gave 8.7x solo but only +5.2% E2E in PEFT; `fused_group_norm_silu` gave 3.9x solo but only +7% E2E in `AutoencoderKL` VAE decode).
 - **Always benchmark against the actual upstream framework class** (e.g. `transformers.models.<model>.modeling_<model>.<Layer>`), **never** a hand-written naive reference loop (e.g. `Zonos3MiniGatedDeltaNet` uses chunked PyTorch `5.02 ms`, not a per-token loop `91 ms`).
-- Always run a **real E2E module/model benchmark** measuring **every dimension** — latency (eager, `torch.compile(eager)`, fused, `torch.compile(fused)`), **peak VRAM delta**, and **numerical accuracy (`max_diff`)** — on GPU before posting numbers on any issue or PR, so all benefits *and* downsides are visible upfront. Only proceed if E2E gain or VRAM savings are clearly meaningful.
+- Always run the **full 8-cell benchmark matrix** on GPU before posting numbers on any issue or PR, so all benefits *and* downsides are visible upfront:
+  - **Inference**: Eager vs `torch.compile(Eager)` vs Fused vs `torch.compile(Fused)` — at both **kernel level** and **real framework E2E** (latency + peak VRAM delta + `max_diff`).
+  - **Training (fwd + bwd)**: Eager vs `torch.compile(Eager)` vs Fused vs `torch.compile(Fused)` — at both **kernel level** and **real framework E2E** (latency + peak VRAM delta + gradient `max_diff`).
+  - Only proceed if E2E gain or VRAM savings are clearly meaningful.
 
 ## 4. Engage on Issues Before Opening Cold PRs
 - When a tracking issue exists (e.g., `diffusers#12990`, `transformers#48622`), **comment on the issue first** with:
