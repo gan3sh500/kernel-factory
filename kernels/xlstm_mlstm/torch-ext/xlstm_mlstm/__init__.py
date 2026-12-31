@@ -344,11 +344,11 @@ def _launch_train_fwd(q, k, v, igate, fgate, eps: float):
 def _launch_train_bwd(q, k, v, igate, fgate, grad_out, c_hist, n_hist, m_hist, eps: float):
     B, H, L, DK = q.shape
     DV = v.shape[-1]
-    dq = torch.empty_like(q)
-    dk = torch.empty_like(k)
-    dv = torch.empty_like(v)
-    di = torch.empty_like(igate)
-    df = torch.empty_like(fgate)
+    dq = q.new_empty(q.shape)
+    dk = k.new_empty(k.shape)
+    dv = v.new_empty(v.shape)
+    di = igate.new_empty(igate.shape)
+    df = fgate.new_empty(fgate.shape)
     CHUNK_SIZE = 64 if q.dtype in (torch.bfloat16, torch.float16) else 32
     _mlstm_chunked_bwd_kernel[(B * H,)](
         q.contiguous(), k.contiguous(), v.contiguous(),
