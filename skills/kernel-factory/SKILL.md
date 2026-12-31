@@ -27,6 +27,7 @@ Pick the highest-priority `status: "missing"` operation (or `"hub_exists_not_wir
 **Pre-Build Audit Gate (Mandatory before scaffolding):**
 1. **Hub-wide check**: Verify across all HF Hub repos tagged `kernels` (not just `kernels-community`), plus `liger-kernel`, `fla`, and `flash-attn`.
 2. **In-tree framework check**: Grep the target framework repo(s) (`transformers`, `trl`, `verl`, `peft`, `diffusers`, `torch.nn.functional`) for existing in-tree Triton/CUDA kernels or native PyTorch ops (e.g., `trl/kernels/`, `verl/workers/kernel/`, `transformers/integrations/moe.py`, `torchao.optim`). Only proceed if the op is genuinely missing **or** its in-tree fallback is a slow Python loop on common hardware/dtypes (e.g., `_grouped_mm_fallback` on SM80/SM89 or `fp16`/`fp32`).
+3. **Exact Algorithmic Upgrades (Paper-to-Kernel Gap Check)**: Actively search recent publications for **exact** (mathematically equivalent up to FP rounding) algorithmic speedups or memory reductions (e.g., fused `lm_head` + online-softmax loss/CCE, SonicMoE activation recomputation, 2-pass chunk-parallel WY/mLSTM backward, Split-KV Flash-Decoding, Gram Newton-Schulz) and check whether `kernels-community`, `liger-kernel`, `fla`, `flash-attn`, or PyTorch core (`torchtitan`/`torch.optim`) already include them — and whether existing kernels actually run on `sm_80`/`sm_89` without Hopper-only passes.
 
 ### 2. Scaffold the Kernel Project
 ```bash
