@@ -416,6 +416,93 @@ def _xlstm_mlstm_fwd_fake(
     return v.new_empty(v.shape)
 
 
+@torch.library.custom_op("kernel_factory::xlstm_mlstm_train_fwd", mutates_args=())
+def _xlstm_mlstm_train_fwd_op(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    igate: torch.Tensor,
+    fgate: torch.Tensor,
+    eps: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    return _launch_train_fwd(q, k, v, igate, fgate, eps)
+
+
+@_xlstm_mlstm_train_fwd_op.register_fake
+def _xlstm_mlstm_train_fwd_fake(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    igate: torch.Tensor,
+    fgate: torch.Tensor,
+    eps: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    B, H, L, DK = q.shape
+    DV = v.shape[-1]
+    CHUNK_SIZE = 64 if q.dtype in (torch.bfloat16, torch.float16) else 32
+    nc = (L + CHUNK_SIZE - 1) // CHUNK_SIZE
+    return (
+        v.new_empty(v.shape),
+        q.new_empty((B * H, nc, DK, DV)),
+        q.new_empty((B * H, nc, DK), dtype=torch.float32),
+        q.new_empty((B * H, nc), dtype=torch.float32),
+    )
+
+
+@torch.library.custom_op("kernel_factory::xlstm_mlstm_train_bwd", mutates_args=())
+def _xlstm_mlstm_train_bwd_op(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    igate: torch.Tensor,
+    fgate: torch.Tensor,
+    grad_out: torch.Tensor,
+    c_hist: torch.Tensor,
+    n_hist: torch.Tensor,
+    m_hist: torch.Tensor,
+    eps: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    return _launch_train_bwd(q, k, v, igate, fgate, grad_out, c_hist, n_hist, m_hist, eps)
+
+
+@_xlstm_mlstm_train_bwd_op.register_fake
+def _xlstm_mlstm_train_bwd_fake(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    igate: torch.Tensor,
+    fgate: torch.Tensor,
+    grad_out: torch.Tensor,
+    c_hist: torch.Tensor,
+    n_hist: torch.Tensor,
+    m_hist: torch.Tensor,
+    eps: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    return (
+        q.new_empty(q.shape),
+        k.new_empty(k.shape),
+        v.new_empty(v.shape),
+        igate.new_empty(igate.shape),
+        fgate.new_empty(fgate.shape),
+    )
+
+
+def _train_setup_context(ctx, inputs, output):
+    q, k, v, igate, fgate, eps = inputs
+    _, c_hist, n_hist, m_hist = output
+    ctx.save_for_backward(q, k, v, igate, fgate, c_hist, n_hist, m_hist)
+    ctx.eps = eps
+
+
+def _train_backward(ctx, grad_out, grad_c, grad_n, grad_m):
+    q, k, v, igate, fgate, c_hist, n_hist, m_hist = ctx.saved_tensors
+    dq, dk, dv, di, df = _xlstm_mlstm_train_bwd_op(q, k, v, igate, fgate, grad_out, c_hist, n_hist, m_hist, ctx.eps)
+    return dq, dk, dv, di, df, None
+
+
+_xlstm_mlstm_train_fwd_op.register_autograd(_train_backward, setup_context=_train_setup_context)
+
+
 def xlstm_mlstm_compile(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -424,6 +511,8 @@ def xlstm_mlstm_compile(
     fgate: torch.Tensor,
     eps: float = 1e-6,
 ) -> torch.Tensor:
+    if torch.is_grad_enabled() and (q.requires_grad or k.requires_grad or v.requires_grad or igate.requires_grad or fgate.requires_grad):
+        return _xlstm_mlstm_train_fwd_op(q, k, v, igate, fgate, eps)[0]
     return _xlstm_mlstm_fwd_op(q, k, v, igate, fgate, eps)
 
 
