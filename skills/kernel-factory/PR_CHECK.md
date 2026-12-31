@@ -18,7 +18,7 @@
 - **Always benchmark against the actual upstream framework class** (e.g. `transformers.models.<model>.modeling_<model>.<Layer>`), **never** a hand-written naive reference loop (e.g. `Zonos3MiniGatedDeltaNet` uses chunked PyTorch `5.02 ms`, not a per-token loop `91 ms`).
 - Always run the **full 8-cell benchmark matrix** on GPU before posting numbers on any issue or PR, so all benefits *and* downsides are visible upfront:
   - **Inference**: Eager vs `torch.compile(Eager)` vs Fused vs `torch.compile(Fused)` — at both **kernel level** and **real framework E2E** (latency + peak VRAM delta + `max_diff`).
-  - **Training (fwd + bwd)**: Eager vs `torch.compile(Eager)` vs Fused vs `torch.compile(Fused)` — at both **kernel level** and **real framework E2E** (latency + peak VRAM delta + gradient `max_diff`).
+  - **Training (fwd + bwd)**: Eager vs `torch.compile(Eager)` vs Fused vs `torch.compile(Fused, fullgraph=True)` — at both **kernel level** and **real framework E2E** (latency + peak VRAM delta + gradient `max_diff`). Always wire `register_autograd` on `torch.library.custom_op` (never raw `torch.autograd.Function` inside `torch.compile`) and verify **zero graph breaks** under `fullgraph=True` in both inference and training.
   - **Release / PR Gate**: Every kernel must ship **all 3 modes** (`Inference`, `Training` fwd+bwd, `torch.compile(fullgraph=True)`), and **all 3 modes must beat `torch.compile(eager)`** by a significant margin (ideally showing a clear **E2E** speedup or major VRAM unblock even against `torch.compile`) before pushing or proposing an upstream PR.
 
 ## 4. Engage on Issues Before Opening Cold PRs
