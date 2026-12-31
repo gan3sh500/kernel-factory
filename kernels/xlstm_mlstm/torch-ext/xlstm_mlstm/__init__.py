@@ -4,14 +4,6 @@ import triton
 import triton.language as tl
 
 
-@triton.autotune(
-    configs=[
-        triton.Config({"CHUNK_SIZE": 64}, num_warps=4, num_stages=3),
-        triton.Config({"CHUNK_SIZE": 64}, num_warps=4, num_stages=2),
-        triton.Config({"CHUNK_SIZE": 64}, num_warps=4, num_stages=1),
-    ],
-    key=["L", "DK", "DV", "SAVE_CHUNK_STATES"],
-)
 @triton.jit
 def _mlstm_chunked_fwd_kernel(
     q_ptr,
@@ -329,6 +321,9 @@ def xlstm_mlstm_forward_triton(
         HAS_STATE=has_state,
         SAVE_STATE=return_last_states,
         SAVE_CHUNK_STATES=False,
+        CHUNK_SIZE=64,
+        num_warps=4,
+        num_stages=2,
     )
     if return_last_states:
         return out, (ct, nt, mt)
@@ -338,7 +333,7 @@ def xlstm_mlstm_forward_triton(
 def _launch_train_fwd(q, k, v, igate, fgate, eps: float):
     B, H, L, DK = q.shape
     DV = v.shape[-1]
-    CHUNK_SIZE = 64
+    CHUNK_SIZE = 32
     nc = triton.cdiv(L, CHUNK_SIZE)
     out = torch.empty((B, H, L, DV), device=q.device, dtype=q.dtype)
     c_hist = torch.empty((B * H, nc, DK, DV), device=q.device, dtype=torch.float32)
@@ -356,6 +351,9 @@ def _launch_train_fwd(q, k, v, igate, fgate, eps: float):
         HAS_STATE=False,
         SAVE_STATE=False,
         SAVE_CHUNK_STATES=True,
+        CHUNK_SIZE=CHUNK_SIZE,
+        num_warps=4,
+        num_stages=2,
     )
     return out, c_hist, n_hist, m_hist
 
@@ -376,7 +374,7 @@ def _launch_train_bwd(q, k, v, igate, fgate, grad_out, c_hist, n_hist, m_hist, e
         B, H, L, DK=DK, DV=DV,
         scale=1.0 / math.sqrt(DK),
         eps=eps,
-        CHUNK_SIZE=64,
+        CHUNK_SIZE=32,
         num_warps=4,
         num_stages=1,
     )
