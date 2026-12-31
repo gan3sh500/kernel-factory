@@ -86,7 +86,7 @@ def _mlstm_chunked_fwd_kernel(
         m_intra = tl.max(log_w, axis=1)
         m_t = tl.maximum(m_inter, m_intra)
 
-        q_scaled = q * scale
+        q_scaled = (q * scale).to(tl.float32)
         q_in = q_scaled.to(in_dtype)
         inter_scale = tl.exp(m_inter - m_t)
         h_inter = tl.dot(q_in, C.to(in_dtype)) * inter_scale[:, None]
@@ -198,7 +198,7 @@ def _mlstm_chunked_bwd_kernel(
         m_intra = tl.max(log_w, axis=1)
         m_t = tl.maximum(m_inter, m_intra)
 
-        q_scaled = q * scale
+        q_scaled = (q * scale).to(tl.float32)
         q_in = q_scaled.to(in_dtype)
         k_in = k.to(in_dtype)
         v_in = v.to(in_dtype)
@@ -281,8 +281,8 @@ def _mlstm_chunked_bwd_kernel(
         tl.store(df_ptr + base_if + offs_t, d_fg.to(in_dtype), mask=mask_t)
 
         # Propagate dC, dn to previous chunk
-        dC = c_decay * dC + d_C_from_h
-        dn = c_decay * dn + d_n_from_h
+        dC = (c_decay * dC + d_C_from_h).to(tl.float32)
+        dn = (c_decay * dn + d_n_from_h).to(tl.float32)
 
 
 def xlstm_mlstm_forward_triton(
