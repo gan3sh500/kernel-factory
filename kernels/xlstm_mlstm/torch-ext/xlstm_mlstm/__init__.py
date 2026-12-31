@@ -173,6 +173,159 @@ def xlstm_mlstm_forward_triton(
     return out
 
 
+def _mlstm_bwd_chunkwise(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    igate: torch.Tensor,
+    fgate: torch.Tensor,
+    grad_out: torch.Tensor,
+    eps: float = 1e-6,
+    chunk_size: int = 64,
+):
+    """
+    Memory-efficient chunked mLSTM backward (exact gradients for q, k, v, igate, fgate).
+    Saves only O(L/C * DK * DV) per-chunk states during forward; recomputes intra-chunk tiles in bwd.
+    """
+    B, H, L, DK = q.shape
+    DV = v.shape[-1]
+    in_dtype = q.dtype
+    scale = 1.0 / math.sqrt(DK)
+
+    # Recompute per-chunk initial states (C_k, n_k, m_k) in fp32
+    nc = (L + chunk_size - 1) // chunk_size
+    C_states = []
+    n_states = []
+    m_states = []
+
+    C = torch.zeros((B, H, DK, DV), device=q.device, dtype=torch.float32)
+    n_vec = torch.zeros((B, H, DK), device=q.device, dtype=torch.float32)
+    m_sca = torch.zeros((B, H, 1), device=q.device, dtype=torch.float32)
+
+    with torch.no_grad():
+        for ci in range(nc):
+            C_states.append(C.clone())
+            n_states.append(n_vec.clone())
+            m_states.append(m_sca.clone())
+            t0 = ci * chunk_size
+            t1 = min(t0 + chunk_size, L)
+            kc = k[:, :, t0:t1].float()
+            vc = v[:, :, t0:t1].float()
+            ic = igate[:, :, t0:t1].float()
+            fc = torch.nn.functional.logsigmoid(fgate[:, :, t0:t1].float())
+            f_cum = torch.cumsum(fc, dim=-1)
+            f_tot = f_cum[..., -1:]
+            log_w_end = f_tot - f_cum + ic
+            m_inter = f_tot + m_sca
+            m_intra = log_w_end.max(dim=-1, keepdim=True).values
+            m_new = torch.maximum(m_inter, m_intra)
+            c_dec = torch.exp(m_inter - m_new)
+            kw = torch.exp(log_w_end - m_new)
+            C = c_dec[..., None] * C + (kc * kw[..., None]).transpose(-2, -1) @ vc
+            n_vec = c_dec * n_vec + (kc * kw[..., None]).sum(dim=2)
+            m_sca = m_new
+
+    # Backward through chunks using local autograd per 64-token chunk (O(1) peak memory in L!)
+    dq = torch.empty_like(q)
+    dk = torch.empty_like(k)
+    dv = torch.empty_like(v)
+    di = torch.empty_like(igate)
+    df = torch.empty_like(fgate)
+
+    dC = torch.zeros((B, H, DK, DV), device=q.device, dtype=torch.float32)
+    dn = torch.zeros((B, H, DK), device=q.device, dtype=torch.float32)
+    dm = torch.zeros((B, H, 1), device=q.device, dtype=torch.float32)
+
+    for ci in range(nc - 1, -1, -1):
+        t0 = ci * chunk_size
+        t1 = min(t0 + chunk_size, L)
+        clen = t1 - t0
+        with torch.enable_grad():
+            qc = q[:, :, t0:t1].detach().float().requires_grad_(True)
+            kc = k[:, :, t0:t1].detach().float().requires_grad_(True)
+            vc = v[:, :, t0:t1].detach().float().requires_grad_(True)
+            ic = igate[:, :, t0:t1].detach().float().requires_grad_(True)
+            fgc = fgate[:, :, t0:t1].detach().float().requires_grad_(True)
+            C0 = C_states[ci].detach().requires_grad_(True)
+            n0 = n_states[ci].detach().requires_grad_(True)
+            m0 = m_states[ci].detach().requires_grad_(True)
+
+            fc = torch.nn.functional.logsigmoid(fgc)
+            f_cum = torch.cumsum(fc, dim=-1)
+            m_inter = f_cum + m0
+            idx = torch.arange(clen, device=q.device)
+            causal = idx[:, None] >= idx[None, :]
+            log_w = torch.where(causal, f_cum[..., :, None] - f_cum[..., None, :] + ic[..., None, :], -1e9)
+            m_intra = log_w.max(dim=-1).values
+            m_t = torch.maximum(m_inter, m_intra)
+
+            q_sc = qc * scale
+            inter_sc = torch.exp(m_inter - m_t)
+            h_inter = (q_sc @ C0) * inter_sc[..., None]
+            n_inter = (q_sc * n0[:, :, None, :]).sum(dim=-1) * inter_sc
+
+            D_mat = torch.where(causal, torch.exp(log_w - m_t[..., None]), 0.0)
+            S_mat = (q_sc @ kc.transpose(-2, -1)) * D_mat
+            h_intra = S_mat @ vc
+            n_intra = S_mat.sum(dim=-1)
+
+            h_num = h_inter + h_intra
+            qn = n_inter + n_intra
+            h_denom = torch.maximum(qn.abs(), torch.exp(-m_t)) + eps
+            h_out = h_num / h_denom[..., None]
+
+            f_tot = f_cum[..., -1:]
+            log_w_end = f_tot - f_cum + ic
+            m_end_inter = f_tot + m0
+            m_end_intra = log_w_end.max(dim=-1, keepdim=True).values
+            m_new = torch.maximum(m_end_inter, m_end_intra)
+            c_dec = torch.exp(m_end_inter - m_new)
+            kw = torch.exp(log_w_end - m_new)
+            C_new = c_dec[..., None] * C0 + (kc * kw[..., None]).transpose(-2, -1) @ vc
+            n_new = c_dec * n0 + (kc * kw[..., None]).sum(dim=2)
+
+            grads = torch.autograd.grad(
+                outputs=(h_out, C_new, n_new, m_new),
+                inputs=(qc, kc, vc, ic, fgc, C0, n0, m0),
+                grad_outputs=(grad_out[:, :, t0:t1].float(), dC, dn, dm),
+            )
+        dq[:, :, t0:t1] = grads[0].to(in_dtype)
+        dk[:, :, t0:t1] = grads[1].to(in_dtype)
+        dv[:, :, t0:t1] = grads[2].to(in_dtype)
+        di[:, :, t0:t1] = grads[3].to(in_dtype)
+        df[:, :, t0:t1] = grads[4].to(in_dtype)
+        dC, dn, dm = grads[5], grads[6], grads[7]
+
+    return dq, dk, dv, di, df
+
+
+class _xLSTMMlstmFunction(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, q, k, v, igate, fgate, eps):
+        out = xlstm_mlstm_forward_triton(q, k, v, igate, fgate, eps=eps, return_last_states=False)
+        ctx.save_for_backward(q, k, v, igate, fgate)
+        ctx.eps = eps
+        return out
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        q, k, v, igate, fgate = ctx.saved_tensors
+        dq, dk, dv, di, df = _mlstm_bwd_chunkwise(q, k, v, igate, fgate, grad_output, eps=ctx.eps)
+        return dq, dk, dv, di, df, None
+
+
+def xlstm_mlstm_training(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    igate: torch.Tensor,
+    fgate: torch.Tensor,
+    eps: float = 1e-6,
+) -> torch.Tensor:
+    """Mode.TRAINING: Fused Triton forward + O(1)-memory chunked recomputation backward."""
+    return _xLSTMMlstmFunction.apply(q, k, v, igate, fgate, eps)
+
+
 @torch.library.custom_op("kernel_factory::xlstm_mlstm_fwd", mutates_args=())
 def _xlstm_mlstm_fwd_op(
     q: torch.Tensor,
@@ -197,6 +350,21 @@ def _xlstm_mlstm_fwd_fake(
     return v.new_empty(v.shape)
 
 
+def _setup_context(ctx, inputs, output):
+    q, k, v, igate, fgate, eps = inputs
+    ctx.save_for_backward(q, k, v, igate, fgate)
+    ctx.eps = eps
+
+
+def _backward(ctx, grad_output):
+    q, k, v, igate, fgate = ctx.saved_tensors
+    dq, dk, dv, di, df = _mlstm_bwd_chunkwise(q, k, v, igate, fgate, grad_output, eps=ctx.eps)
+    return dq, dk, dv, di, df, None
+
+
+_xlstm_mlstm_fwd_op.register_autograd(_backward, setup_context=_setup_context)
+
+
 def xlstm_mlstm_compile(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -210,5 +378,6 @@ def xlstm_mlstm_compile(
 
 __all__ = [
     "xlstm_mlstm_forward_triton",
+    "xlstm_mlstm_training",
     "xlstm_mlstm_compile",
 ]

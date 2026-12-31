@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "torch-ext"))
 sys.path.insert(0, str(ROOT))
 
-from xlstm_mlstm import xlstm_mlstm_forward_triton, xlstm_mlstm_compile
+from xlstm_mlstm import xlstm_mlstm_forward_triton, xlstm_mlstm_training, xlstm_mlstm_compile
 from reference import reference_xlstm_mlstm, make_mlstm_inputs
 
 
@@ -36,18 +36,29 @@ def main():
             and torch.allclose(inf_m, ref_m, atol=1e-3, rtol=1e-3)
         )
 
+        # Training (fwd + bwd all 5 grads)
+        dy = torch.randn_like(ref_out) * 0.25
+        ref_in = [t.detach().clone().requires_grad_(True) for t in (q, k, v, ig, fg)]
+        tr_in = [t.detach().clone().requires_grad_(True) for t in (q, k, v, ig, fg)]
+        reference_xlstm_mlstm(*ref_in).backward(dy)
+        xlstm_mlstm_training(*tr_in).backward(dy)
+        train_ok = all(
+            torch.allclose(a.grad, b.grad, atol=atol, rtol=rtol) for a, b in zip(tr_in, ref_in)
+        )
+
         comp_fn = torch.compile(xlstm_mlstm_compile, fullgraph=True)
         comp_out = comp_fn(q, k, v, ig, fg)
         comp_ok = torch.allclose(comp_out, ref_out, atol=atol, rtol=rtol)
 
-        passed = bool(inf_ok and comp_ok)
+        passed = bool(inf_ok and train_ok and comp_ok)
         all_passed = all_passed and passed
         results.append({
             **c,
             "inference_passed": bool(inf_ok),
+            "training_passed": bool(train_ok),
             "compile_passed": bool(comp_ok),
             "max_out_diff": float((inf_out.float() - ref_out.float()).abs().max().item()),
-            "max_c_diff": float((inf_c.float() - ref_c.float()).abs().max().item()),
+            "max_dq_diff": float((tr_in[0].grad.float() - ref_in[0].grad.float()).abs().max().item()),
             "passed": passed,
         })
 
