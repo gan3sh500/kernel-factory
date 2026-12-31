@@ -21,6 +21,11 @@ def _mlstm_chunked_fwd_kernel(
     c_hist_ptr,
     n_hist_ptr,
     m_hist_ptr,
+    stride_qb, stride_qh, stride_ql, stride_qd,
+    stride_kb, stride_kh, stride_kl, stride_kd,
+    stride_vb, stride_vh, stride_vl, stride_vd,
+    stride_ib, stride_ih, stride_il,
+    stride_fb, stride_fh, stride_fl,
     B,
     H,
     L,
@@ -34,10 +39,11 @@ def _mlstm_chunked_fwd_kernel(
     CHUNK_SIZE: tl.constexpr,
 ):
     """
-    Exact chunked mLSTM forward kernel (B, H, L, D layout matching transformers xLSTM).
-    Uses bf16/fp16 Tensor Core tl.dot with exact log-space m-stabilizer and SRAM-resident (C, n, m).
+    Exact chunked mLSTM forward kernel (supports arbitrary strides — zero .contiguous() copies!).
     """
     pid_bh = tl.program_id(0)
+    b = pid_bh // H
+    h = pid_bh % H
     in_dtype = q_ptr.dtype.element_ty
 
     offs_c = tl.arange(0, CHUNK_SIZE)
@@ -53,9 +59,12 @@ def _mlstm_chunked_fwd_kernel(
         n_vec = tl.load(n0_ptr + pid_bh * DK + offs_k).to(tl.float32)
         m_sca = tl.load(m0_ptr + pid_bh).to(tl.float32)
 
-    base_qk = pid_bh * L * DK
-    base_v = pid_bh * L * DV
-    base_if = pid_bh * L
+    base_q = b * stride_qb + h * stride_qh
+    base_k = b * stride_kb + h * stride_kh
+    base_v = b * stride_vb + h * stride_vh
+    base_i = b * stride_ib + h * stride_ih
+    base_f = b * stride_fb + h * stride_fh
+    base_out = pid_bh * L * DV
 
     num_chunks = tl.cdiv(L, CHUNK_SIZE)
     for ci in range(num_chunks):
@@ -69,11 +78,11 @@ def _mlstm_chunked_fwd_kernel(
         offs_t = t0 + offs_c
         mask_t = offs_t < L
 
-        q = tl.load(q_ptr + base_qk + offs_t[:, None] * DK + offs_k[None, :], mask=mask_t[:, None], other=0.0).to(tl.float32)
-        k = tl.load(k_ptr + base_qk + offs_t[:, None] * DK + offs_k[None, :], mask=mask_t[:, None], other=0.0).to(tl.float32)
-        v = tl.load(v_ptr + base_v + offs_t[:, None] * DV + offs_v[None, :], mask=mask_t[:, None], other=0.0).to(tl.float32)
-        ig = tl.load(i_ptr + base_if + offs_t, mask=mask_t, other=-1e9).to(tl.float32)
-        fg = tl.load(f_ptr + base_if + offs_t, mask=mask_t, other=0.0).to(tl.float32)
+        q = tl.load(q_ptr + base_q + offs_t[:, None] * stride_ql + offs_k[None, :] * stride_qd, mask=mask_t[:, None], other=0.0).to(tl.float32)
+        k = tl.load(k_ptr + base_k + offs_t[:, None] * stride_kl + offs_k[None, :] * stride_kd, mask=mask_t[:, None], other=0.0).to(tl.float32)
+        v = tl.load(v_ptr + base_v + offs_t[:, None] * stride_vl + offs_v[None, :] * stride_vd, mask=mask_t[:, None], other=0.0).to(tl.float32)
+        ig = tl.load(i_ptr + base_i + offs_t * stride_il, mask=mask_t, other=-1e9).to(tl.float32)
+        fg = tl.load(f_ptr + base_f + offs_t * stride_fl, mask=mask_t, other=0.0).to(tl.float32)
 
         neg_fg = -fg
         f_log = -tl.where(neg_fg > 20.0, neg_fg, tl.log(1.0 + tl.exp(neg_fg)))
@@ -103,7 +112,7 @@ def _mlstm_chunked_fwd_kernel(
         h_denom = tl.maximum(tl.abs(qn), tl.exp(-m_t)) + eps
         h_out = h_num / h_denom[:, None]
 
-        tl.store(out_ptr + base_v + offs_t[:, None] * DV + offs_v[None, :], h_out.to(in_dtype), mask=mask_t[:, None])
+        tl.store(out_ptr + base_out + offs_t[:, None] * DV + offs_v[None, :], h_out.to(in_dtype), mask=mask_t[:, None])
 
         f_total = tl.sum(f_log, axis=0)
         log_w_end = tl.where(mask_t, f_total - f_cum + ig, -1e9)
@@ -141,6 +150,12 @@ def _mlstm_chunked_bwd_kernel(
     dv_ptr,
     di_ptr,
     df_ptr,
+    stride_qb, stride_qh, stride_ql, stride_qd,
+    stride_kb, stride_kh, stride_kl, stride_kd,
+    stride_vb, stride_vh, stride_vl, stride_vd,
+    stride_ib, stride_ih, stride_il,
+    stride_fb, stride_fh, stride_fl,
+    stride_dob, stride_doh, stride_dol, stride_dod,
     B,
     H,
     L,
@@ -151,19 +166,27 @@ def _mlstm_chunked_bwd_kernel(
     CHUNK_SIZE: tl.constexpr,
 ):
     """
-    Single-pass fused Triton chunked mLSTM backward (CHUNK_SIZE=64, fits L4 99KB SRAM
-    by keeping q, k, v, dh, C0 in in_dtype/bf16 instead of fp32 — saving 48KB SRAM).
+    Single-pass fused Triton chunked mLSTM backward (zero .contiguous() copies!).
     """
     pid_bh = tl.program_id(0)
+    b = pid_bh // H
+    h = pid_bh % H
     in_dtype = q_ptr.dtype.element_ty
 
     offs_c = tl.arange(0, CHUNK_SIZE)
     offs_k = tl.arange(0, DK)
     offs_v = tl.arange(0, DV)
 
-    base_qk = pid_bh * L * DK
-    base_v = pid_bh * L * DV
-    base_if = pid_bh * L
+    base_q = b * stride_qb + h * stride_qh
+    base_k = b * stride_kb + h * stride_kh
+    base_v = b * stride_vb + h * stride_vh
+    base_i = b * stride_ib + h * stride_ih
+    base_f = b * stride_fb + h * stride_fh
+    base_do = b * stride_dob + h * stride_doh
+
+    base_dqk = pid_bh * L * DK
+    base_dv = pid_bh * L * DV
+    base_dif = pid_bh * L
 
     dC = tl.zeros((DK, DV), dtype=tl.float32)
     dn = tl.zeros((DK,), dtype=tl.float32)
@@ -180,13 +203,13 @@ def _mlstm_chunked_bwd_kernel(
         offs_t = t0 + offs_c
         mask_t = offs_t < L
 
-        # Keep q, k, v, dh in in_dtype (bf16) to cut SRAM by 48KB!
-        q_raw = tl.load(q_ptr + base_qk + offs_t[:, None] * DK + offs_k[None, :], mask=mask_t[:, None], other=0.0)
-        k_in = tl.load(k_ptr + base_qk + offs_t[:, None] * DK + offs_k[None, :], mask=mask_t[:, None], other=0.0)
-        v_in = tl.load(v_ptr + base_v + offs_t[:, None] * DV + offs_v[None, :], mask=mask_t[:, None], other=0.0)
-        dh_in = tl.load(dout_ptr + base_v + offs_t[:, None] * DV + offs_v[None, :], mask=mask_t[:, None], other=0.0)
-        ig = tl.load(i_ptr + base_if + offs_t, mask=mask_t, other=-1e9).to(tl.float32)
-        fg = tl.load(f_ptr + base_if + offs_t, mask=mask_t, other=0.0).to(tl.float32)
+        # Keep q, k, v, dh in in_dtype (bf16) to cut SRAM by 48KB, using native strides!
+        q_raw = tl.load(q_ptr + base_q + offs_t[:, None] * stride_ql + offs_k[None, :] * stride_qd, mask=mask_t[:, None], other=0.0)
+        k_in = tl.load(k_ptr + base_k + offs_t[:, None] * stride_kl + offs_k[None, :] * stride_kd, mask=mask_t[:, None], other=0.0)
+        v_in = tl.load(v_ptr + base_v + offs_t[:, None] * stride_vl + offs_v[None, :] * stride_vd, mask=mask_t[:, None], other=0.0)
+        dh_in = tl.load(dout_ptr + base_do + offs_t[:, None] * stride_dol + offs_v[None, :] * stride_dod, mask=mask_t[:, None], other=0.0)
+        ig = tl.load(i_ptr + base_i + offs_t * stride_il, mask=mask_t, other=-1e9).to(tl.float32)
+        fg = tl.load(f_ptr + base_f + offs_t * stride_fl, mask=mask_t, other=0.0).to(tl.float32)
 
         neg_fg = -fg
         f_log = -tl.where(neg_fg > 20.0, neg_fg, tl.log(1.0 + tl.exp(neg_fg)))
@@ -258,11 +281,11 @@ def _mlstm_chunked_bwd_kernel(
         d_f_log = tl.sum(d_f_cum, axis=0) - tl.cumsum(d_f_cum, axis=0) + d_f_cum + d_f_tot
         d_fg = d_f_log * tl.sigmoid(neg_fg)
 
-        tl.store(dq_ptr + base_qk + offs_t[:, None] * DK + offs_k[None, :], (d_q_intra + d_q_inter).to(in_dtype), mask=mask_t[:, None])
-        tl.store(dk_ptr + base_qk + offs_t[:, None] * DK + offs_k[None, :], (d_k_intra + d_k_state).to(in_dtype), mask=mask_t[:, None])
-        tl.store(dv_ptr + base_v + offs_t[:, None] * DV + offs_v[None, :], (d_v_intra + d_v_state).to(in_dtype), mask=mask_t[:, None])
-        tl.store(di_ptr + base_if + offs_t, d_ig.to(in_dtype), mask=mask_t)
-        tl.store(df_ptr + base_if + offs_t, d_fg.to(in_dtype), mask=mask_t)
+        tl.store(dq_ptr + base_dqk + offs_t[:, None] * DK + offs_k[None, :], (d_q_intra + d_q_inter).to(in_dtype), mask=mask_t[:, None])
+        tl.store(dk_ptr + base_dqk + offs_t[:, None] * DK + offs_k[None, :], (d_k_intra + d_k_state).to(in_dtype), mask=mask_t[:, None])
+        tl.store(dv_ptr + base_dv + offs_t[:, None] * DV + offs_v[None, :], (d_v_intra + d_v_state).to(in_dtype), mask=mask_t[:, None])
+        tl.store(di_ptr + base_dif + offs_t, d_ig.to(in_dtype), mask=mask_t)
+        tl.store(df_ptr + base_dif + offs_t, d_fg.to(in_dtype), mask=mask_t)
 
         dC = (c_decay * dC + d_C_from_h).to(tl.float32)
         dn = (c_decay * dn + d_n_from_h).to(tl.float32)
@@ -295,9 +318,13 @@ def xlstm_mlstm_forward_triton(
     dummy = torch.empty(1, device=q.device, dtype=torch.float32)
 
     _mlstm_chunked_fwd_kernel[(B * H,)](
-        q.contiguous(), k.contiguous(), v.contiguous(),
-        igate.contiguous(), fgate.contiguous(),
+        q, k, v, igate, fgate,
         c0, n0, m0, out, ct, nt, mt, dummy, dummy, dummy,
+        q.stride(0), q.stride(1), q.stride(2), q.stride(3),
+        k.stride(0), k.stride(1), k.stride(2), k.stride(3),
+        v.stride(0), v.stride(1), v.stride(2), v.stride(3),
+        igate.stride(0), igate.stride(1), igate.stride(2),
+        fgate.stride(0), fgate.stride(1), fgate.stride(2),
         B, H, L, DK=DK, DV=DV,
         scale=1.0 / math.sqrt(DK),
         eps=eps,
@@ -324,10 +351,14 @@ def _launch_train_fwd(q, k, v, igate, fgate, eps: float):
     m_hist = torch.empty((B * H, nc), device=q.device, dtype=torch.float32)
     dummy = torch.empty(1, device=q.device, dtype=torch.float32)
     _mlstm_chunked_fwd_kernel[(B * H,)](
-        q.contiguous(), k.contiguous(), v.contiguous(),
-        igate.contiguous(), fgate.contiguous(),
+        q, k, v, igate, fgate,
         dummy, dummy, dummy, out, dummy, dummy, dummy,
         c_hist, n_hist, m_hist,
+        q.stride(0), q.stride(1), q.stride(2), q.stride(3),
+        k.stride(0), k.stride(1), k.stride(2), k.stride(3),
+        v.stride(0), v.stride(1), v.stride(2), v.stride(3),
+        igate.stride(0), igate.stride(1), igate.stride(2),
+        fgate.stride(0), fgate.stride(1), fgate.stride(2),
         B, H, L, DK=DK, DV=DV,
         scale=1.0 / math.sqrt(DK),
         eps=eps,
@@ -351,10 +382,15 @@ def _launch_train_bwd(q, k, v, igate, fgate, grad_out, c_hist, n_hist, m_hist, e
     df = fgate.new_empty(fgate.shape)
     CHUNK_SIZE = 64 if q.dtype in (torch.bfloat16, torch.float16) else 32
     _mlstm_chunked_bwd_kernel[(B * H,)](
-        q.contiguous(), k.contiguous(), v.contiguous(),
-        igate.contiguous(), fgate.contiguous(), grad_out.contiguous(),
+        q, k, v, igate, fgate, grad_out,
         c_hist, n_hist, m_hist,
         dq, dk, dv, di, df,
+        q.stride(0), q.stride(1), q.stride(2), q.stride(3),
+        k.stride(0), k.stride(1), k.stride(2), k.stride(3),
+        v.stride(0), v.stride(1), v.stride(2), v.stride(3),
+        igate.stride(0), igate.stride(1), igate.stride(2),
+        fgate.stride(0), fgate.stride(1), fgate.stride(2),
+        grad_out.stride(0), grad_out.stride(1), grad_out.stride(2), grad_out.stride(3),
         B, H, L, DK=DK, DV=DV,
         scale=1.0 / math.sqrt(DK),
         eps=eps,
