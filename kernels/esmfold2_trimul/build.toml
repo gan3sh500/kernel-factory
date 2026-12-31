@@ -1,0 +1,6 @@
+[general]
+name = "esmfold2_trimul"
+backends = ["cuda"]
+
+[torch]
+src = ["torch-ext/esmfold2_trimul"]
