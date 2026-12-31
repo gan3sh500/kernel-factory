@@ -250,15 +250,18 @@ async function scanModel() {
       <table><thead><tr><th>Operation</th><th>Config</th><th>Status</th><th>Mapped Hub Kernel(s)</th><th>Notes</th></tr></thead>
       <tbody>${rows.map(r => `<tr><td><strong>${r[0]}</strong></td><td><code>${r[1]}</code></td><td>${r[2]}</td><td>${r[3]}</td><td style="color:var(--muted)">${r[4]}</td></tr>`).join("")}</tbody></table>`;
 
-    snip.innerHTML = `<h4 style="margin:0 0 6px">Enable Hub Kernels in <code>transformers</code></h4>
-<pre>from transformers import AutoModelForCausalLM
+    const gaps = rows.filter(r => !r[2].includes("b-green"));
+    if (gaps.length) {
+      snip.style.display = "block";
+      snip.innerHTML = `<h4 style="margin:0 0 6px">Load Missing / Fallback Kernel via <code>kernels</code></h4>
+<pre>from kernels import get_kernel
 
-model = AutoModelForCausalLM.from_pretrained(
-    "${id}",
-    dtype="auto",
-    device_map="auto",
-    use_kernels=True,  # automatically loads mapped kernels-community kernels
-)</pre>`;
+# transformers >= 5.25 enables kernels-community defaults automatically.
+# To load a community kernel for an uncovered op on ${id}:
+kernel = get_kernel("thinkpadganesh/${gaps[0][0].toLowerCase().includes("mxfp4") ? "fused-mxfp4-moe" : gaps[0][0].toLowerCase().includes("mlstm") ? "xlstm-mlstm" : gaps[0][0].toLowerCase().includes("gdn") ? "zonos3-gdn" : "fused-moe-grouped-gemm"}")</pre>`;
+    } else {
+      snip.style.display = "none";
+    }
   } catch (e) {
     box.innerHTML = `Could not fetch <code>config.json</code> for <code>${id}</code> (${e.message}). Make sure the repo is public and contains a <code>config.json</code>.`;
   }
