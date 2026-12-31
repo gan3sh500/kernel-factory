@@ -6,7 +6,7 @@ colorTo: indigo
 sdk: static
 pinned: false
 license: apache-2.0
-short_description: Scan any HF model for missing Triton kernels & explore L4 benchmarks
+short_description: Scan HF models for missing Triton kernels & L4 benchmarks
 ---
 
 # ⚡ Kernel Factory — Model Kernel Scanner & Roofline Explorer
