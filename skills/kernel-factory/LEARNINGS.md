@@ -79,7 +79,7 @@ This file is a living knowledge base updated after every kernel benchmark and ve
 | `fused_rope_2d_vit` | L4 | bf16 | `1×24×4096×128` / `4×16×1024×64` | **0.496 ms (9.8x)** / **0.207 ms (4.5x)** | 67.7% / 54.1% | **2.141 ms (6.9x)** / **0.476 ms (5.2x)** | Zero-bug first run; FLUX / SigLIP-2 / Pixtral 2D axial RoPE |
 | `fused_mxfp4_moe` | L4 | bf16 | `32e` / `128e 2880×2880` (`GPT-OSS`) | **1.549 ms (43.9x)** / **6.444 ms (42.0x)** | — | **3.246 ms (22.4x)** / **13.702 ms (21.6x)** | On-the-fly E2M1+E8M0 register decode (fwd+bwd dX); **19.5x less VRAM** (`13.5 GB → 0.70 GB`) on L4 (no FP4 HW) |
 | `zonos3_gdn` | L4 | bf16 | `4×2048` / `4×512`, `8k/16v×64` (`Zonos3`) | **0.7465 ms (475.5x)** / **0.2058 ms (425.6x)** | — | — | Zero-bug first run; **4.2x–6.5x E2E** vs real `transformers` `Zonos3MiniGatedDeltaNet` (**2.8x–3.2x** vs `torch.compile`) |
-| `xlstm_mlstm` | L4 | bf16 | `4×8×2048`, `64×128` (`xLSTM-7B`) | **0.30 ms (51.3x)** / **0.09 ms (47.0x)** | — | — | Zero-bug first run; **51.3x** vs real `transformers` `xLSTMBackend` eager, **8.3x** vs `torch.compile(transformers)` |
+| `xlstm_mlstm` | L4 | bf16 | `4×8×2048`, `64×128` (`xLSTM-7B`) | **0.30 ms (51.3x)** / **0.09 ms (47.0x)** | — | **390.2 ms (2.66x 1.32B E2E)** | 3-mode Triton fwd+bwd; **1.75x** 1.32B infer E2E, **2.66x** 1.32B train E2E (`-1.14 GB` VRAM), `CHUNK_SIZE=32, num_stages=1` fits L4/T4 SRAM |
 
 ---
 
