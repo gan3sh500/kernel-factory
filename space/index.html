@@ -96,8 +96,9 @@
       <button class="chip" onclick="pick('NX-AI/xLSTM-7b')">NX-AI/xLSTM-7b</button>
       <button class="chip" onclick="pick('Qwen/Qwen3-30B-A3B')">Qwen/Qwen3-30B-A3B</button>
       <button class="chip" onclick="pick('deepseek-ai/DeepSeek-V3')">deepseek-ai/DeepSeek-V3</button>
-      <button class="chip" onclick="pick('meta-llama/Llama-3.1-8B')">meta-llama/Llama-3.1-8B</button>
-      <button class="chip" onclick="pick('google/gemma-2-9b')">google/gemma-2-9b</button>
+      <button class="chip" onclick="pick('Qwen/Qwen2.5-7B-Instruct')">Qwen/Qwen2.5-7B-Instruct</button>
+      <button class="chip" onclick="pick('mistralai/Mistral-7B-v0.1')">mistralai/Mistral-7B-v0.1</button>
+      <button class="chip" onclick="pick('allenai/OLMo-2-1124-7B')">allenai/OLMo-2-1124-7B</button>
       <button class="chip" onclick="pick('state-spaces/mamba-2.8b-hf')">state-spaces/mamba-2.8b-hf</button>
     </div>
     <div id="scanStats"></div>
@@ -263,7 +264,10 @@ kernel = get_kernel("thinkpadganesh/${gaps[0][0].toLowerCase().includes("mxfp4")
       snip.style.display = "none";
     }
   } catch (e) {
-    box.innerHTML = `Could not fetch <code>config.json</code> for <code>${id}</code> (${e.message}). Make sure the repo is public and contains a <code>config.json</code>.`;
+    const hint = String(e.message).includes("401")
+      ? "This repo is gated on Hugging Face Hub (HTTP 401). Try a public, non-gated model or mirror."
+      : "Make sure the repo is public and contains a <code>config.json</code>.";
+    box.innerHTML = `Could not fetch <code>config.json</code> for <code>${id}</code> (${e.message}). ${hint}`;
   }
 }
 
