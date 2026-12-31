@@ -316,7 +316,7 @@ def xlstm_mlstm_forward_triton(
 def _launch_train_fwd(q, k, v, igate, fgate, eps: float):
     B, H, L, DK = q.shape
     DV = v.shape[-1]
-    CHUNK_SIZE = 64
+    CHUNK_SIZE = 64 if q.dtype in (torch.bfloat16, torch.float16) else 32
     nc = triton.cdiv(L, CHUNK_SIZE)
     out = torch.empty((B, H, L, DV), device=q.device, dtype=q.dtype)
     c_hist = torch.empty((B * H, nc, DK, DV), device=q.device, dtype=q.dtype)
@@ -349,6 +349,7 @@ def _launch_train_bwd(q, k, v, igate, fgate, grad_out, c_hist, n_hist, m_hist, e
     dv = torch.empty_like(v)
     di = torch.empty_like(igate)
     df = torch.empty_like(fgate)
+    CHUNK_SIZE = 64 if q.dtype in (torch.bfloat16, torch.float16) else 32
     _mlstm_chunked_bwd_kernel[(B * H,)](
         q.contiguous(), k.contiguous(), v.contiguous(),
         igate.contiguous(), fgate.contiguous(), grad_out.contiguous(),
@@ -357,7 +358,7 @@ def _launch_train_bwd(q, k, v, igate, fgate, grad_out, c_hist, n_hist, m_hist, e
         B, H, L, DK=DK, DV=DV,
         scale=1.0 / math.sqrt(DK),
         eps=eps,
-        CHUNK_SIZE=64,
+        CHUNK_SIZE=CHUNK_SIZE,
         num_warps=4,
         num_stages=1,
     )
