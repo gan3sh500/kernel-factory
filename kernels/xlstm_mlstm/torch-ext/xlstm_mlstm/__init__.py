@@ -238,7 +238,7 @@ def _mlstm_bwd_dstate_fast_kernel(
 
 
 @triton.jit
-def _mlstm_bwd_dqkv_fast_kernel(
+def _mlstm_bwd_dv_ds_kernel(
     q_ptr,
     k_ptr,
     v_ptr,
@@ -246,19 +246,15 @@ def _mlstm_bwd_dqkv_fast_kernel(
     f_ptr,
     out_ptr,
     dout_ptr,
-    c_hist_ptr,
-    n_hist_ptr,
-    m_hist_ptr,
     dc_hist_ptr,
-    dn_hist_ptr,
+    m_hist_ptr,
     mt_tok_ptr,
     denom_tok_ptr,
     qn_tok_ptr,
-    dq_ptr,
-    dk_ptr,
     dv_ptr,
-    di_ptr,
-    df_ptr,
+    ds_buf_ptr,
+    dhnum_buf_ptr,
+    dqn_buf_ptr,
     stride_qb, stride_qh, stride_ql, stride_qd,
     stride_kb, stride_kh, stride_kl, stride_kd,
     stride_vb, stride_vh, stride_vl, stride_vd,
@@ -274,8 +270,7 @@ def _mlstm_bwd_dqkv_fast_kernel(
     CHUNK_SIZE: tl.constexpr,
 ):
     """
-    Stage 2 parallel backward: grid = (B * H, num_chunks) = 512 blocks across all 58 L4 SMs!
-    Uses saved (m_t, h_denom, qn, h_out) — zero h_intra recomputation!
+    Zero-spill Stage 2a (512 blocks, only 4 tl.dots): computes dv + intermediate (d_S, d_h_num, d_qn).
     """
     pid_bh = tl.program_id(0)
     ci = tl.program_id(1)
@@ -299,11 +294,8 @@ def _mlstm_bwd_dqkv_fast_kernel(
     num_chunks = tl.cdiv(L, CHUNK_SIZE)
     hist_idx = pid_bh * num_chunks + ci
 
-    C0_in = tl.load(c_hist_ptr + hist_idx * DK * DV + offs_k[:, None] * DV + offs_v[None, :]).to(in_dtype)
-    n0 = tl.load(n_hist_ptr + hist_idx * DK + offs_k).to(tl.float32)
     m0 = tl.load(m_hist_ptr + hist_idx).to(tl.float32)
     dC_in = tl.load(dc_hist_ptr + hist_idx * DK * DV + offs_k[:, None] * DV + offs_v[None, :]).to(in_dtype)
-    dn = tl.load(dn_hist_ptr + hist_idx * DK + offs_k).to(tl.float32)
 
     t0 = ci * CHUNK_SIZE
     offs_t = t0 + offs_c
@@ -325,14 +317,11 @@ def _mlstm_bwd_dqkv_fast_kernel(
     f_log = tl.where(mask_t, f_log, 0.0)
     f_cum = tl.cumsum(f_log, axis=0)
 
-    m_inter = f_cum + m0
-    inter_scale = tl.exp(m_inter - m_t)
     causal = offs_c[:, None] >= offs_c[None, :]
     log_w = tl.where(causal & mask_t[None, :], f_cum[:, None] - f_cum[None, :] + ig[None, :], -1e9)
     D_mat = tl.where(causal & mask_t[None, :], tl.exp(log_w - m_t[:, None]), 0.0)
 
-    q_scaled = (q_raw.to(tl.float32) * scale).to(tl.float32)
-    q_in = q_scaled.to(in_dtype)
+    q_in = (q_raw.to(tl.float32) * scale).to(in_dtype)
     S_mat = tl.dot(q_in, tl.trans(k_in)) * D_mat
 
     use_qn = tl.abs(qn) >= tl.exp(-m_t)
@@ -344,12 +333,119 @@ def _mlstm_bwd_dqkv_fast_kernel(
     d_S = tl.dot(d_h_num_in, tl.trans(v_in)) + d_qn[:, None]
     d_S = tl.where(causal & mask_t[:, None] & mask_t[None, :], d_S, 0.0)
     d_v_intra = tl.dot(tl.trans(S_mat.to(in_dtype)), d_h_num_in)
-    d_qk_in = (d_S * D_mat).to(in_dtype)
+
+    f_total = tl.sum(f_log, axis=0)
+    log_w_end = tl.where(mask_t, f_total - f_cum + ig, -1e9)
+    m_end_inter = f_total + m0
+    m_new = tl.maximum(m_end_inter, tl.max(log_w_end, axis=0))
+    kw = tl.where(mask_t, tl.exp(log_w_end - m_new), 0.0)
+    d_v_state = tl.dot((k_in.to(tl.float32) * kw[:, None]).to(in_dtype), dC_in)
+
+    tl.store(dv_ptr + base_out + offs_t[:, None] * DV + offs_v[None, :], (d_v_intra + d_v_state).to(in_dtype), mask=mask_t[:, None])
+    tl.store(ds_buf_ptr + hist_idx * CHUNK_SIZE * CHUNK_SIZE + offs_c[:, None] * CHUNK_SIZE + offs_c[None, :], d_S.to(in_dtype))
+    tl.store(dhnum_buf_ptr + base_out + offs_t[:, None] * DV + offs_v[None, :], d_h_num_in, mask=mask_t[:, None])
+    tl.store(dqn_buf_ptr + base_tok + offs_t, d_qn, mask=mask_t)
+
+
+@triton.jit
+def _mlstm_bwd_dqk_dif_kernel(
+    q_ptr,
+    k_ptr,
+    v_ptr,
+    i_ptr,
+    f_ptr,
+    c_hist_ptr,
+    n_hist_ptr,
+    m_hist_ptr,
+    dc_hist_ptr,
+    dn_hist_ptr,
+    mt_tok_ptr,
+    ds_buf_ptr,
+    dhnum_buf_ptr,
+    dqn_buf_ptr,
+    dq_ptr,
+    dk_ptr,
+    di_ptr,
+    df_ptr,
+    stride_qb, stride_qh, stride_ql, stride_qd,
+    stride_kb, stride_kh, stride_kl, stride_kd,
+    stride_vb, stride_vh, stride_vl, stride_vd,
+    stride_ib, stride_ih, stride_il,
+    stride_fb, stride_fh, stride_fl,
+    B,
+    H,
+    L,
+    DK: tl.constexpr,
+    DV: tl.constexpr,
+    scale,
+    CHUNK_SIZE: tl.constexpr,
+):
+    """
+    Zero-spill Stage 2b (512 blocks, only 5 tl.dots): computes dq, dk, di, df.
+    """
+    pid_bh = tl.program_id(0)
+    ci = tl.program_id(1)
+    b = pid_bh // H
+    h = pid_bh % H
+    in_dtype = q_ptr.dtype.element_ty
+
+    offs_c = tl.arange(0, CHUNK_SIZE)
+    offs_k = tl.arange(0, DK)
+    offs_v = tl.arange(0, DV)
+
+    base_q = b * stride_qb + h * stride_qh
+    base_k = b * stride_kb + h * stride_kh
+    base_v = b * stride_vb + h * stride_vh
+    base_i = b * stride_ib + h * stride_ih
+    base_f = b * stride_fb + h * stride_fh
+    base_out = pid_bh * L * DV
+    base_tok = pid_bh * L
+
+    num_chunks = tl.cdiv(L, CHUNK_SIZE)
+    hist_idx = pid_bh * num_chunks + ci
+
+    C0_in = tl.load(c_hist_ptr + hist_idx * DK * DV + offs_k[:, None] * DV + offs_v[None, :]).to(in_dtype)
+    n0 = tl.load(n_hist_ptr + hist_idx * DK + offs_k).to(tl.float32)
+    m0 = tl.load(m_hist_ptr + hist_idx).to(tl.float32)
+    dC_in = tl.load(dc_hist_ptr + hist_idx * DK * DV + offs_k[:, None] * DV + offs_v[None, :]).to(in_dtype)
+    dn = tl.load(dn_hist_ptr + hist_idx * DK + offs_k).to(tl.float32)
+
+    t0 = ci * CHUNK_SIZE
+    offs_t = t0 + offs_c
+    mask_t = offs_t < L
+
+    q_raw = tl.load(q_ptr + base_q + offs_t[:, None] * stride_ql + offs_k[None, :] * stride_qd, mask=mask_t[:, None], other=0.0)
+    k_in = tl.load(k_ptr + base_k + offs_t[:, None] * stride_kl + offs_k[None, :] * stride_kd, mask=mask_t[:, None], other=0.0)
+    v_in = tl.load(v_ptr + base_v + offs_t[:, None] * stride_vl + offs_v[None, :] * stride_vd, mask=mask_t[:, None], other=0.0)
+    ig = tl.load(i_ptr + base_i + offs_t * stride_il, mask=mask_t, other=-1e9).to(tl.float32)
+    fg = tl.load(f_ptr + base_f + offs_t * stride_fl, mask=mask_t, other=0.0).to(tl.float32)
+    m_t = tl.load(mt_tok_ptr + base_tok + offs_t, mask=mask_t, other=0.0).to(tl.float32)
+    d_S = tl.load(ds_buf_ptr + hist_idx * CHUNK_SIZE * CHUNK_SIZE + offs_c[:, None] * CHUNK_SIZE + offs_c[None, :]).to(tl.float32)
+    d_h_num_in = tl.load(dhnum_buf_ptr + base_out + offs_t[:, None] * DV + offs_v[None, :], mask=mask_t[:, None], other=0.0)
+    d_qn = tl.load(dqn_buf_ptr + base_tok + offs_t, mask=mask_t, other=0.0).to(tl.float32)
+
+    neg_fg = -fg
+    f_log = -tl.where(neg_fg > 20.0, neg_fg, tl.log(1.0 + tl.exp(neg_fg)))
+    f_log = tl.where(mask_t, f_log, 0.0)
+    f_cum = tl.cumsum(f_log, axis=0)
+
+    m_inter = f_cum + m0
+    inter_scale = tl.exp(m_inter - m_t)
+    causal = offs_c[:, None] >= offs_c[None, :]
+    log_w = tl.where(causal & mask_t[None, :], f_cum[:, None] - f_cum[None, :] + ig[None, :], -1e9)
+    D_mat = tl.where(causal & mask_t[None, :], tl.exp(log_w - m_t[:, None]), 0.0)
+
+    q_scaled = (q_raw.to(tl.float32) * scale).to(tl.float32)
+    q_in = q_scaled.to(in_dtype)
+
+    d_qk = d_S * D_mat
+    d_qk_in = d_qk.to(in_dtype)
     d_q_intra = tl.dot(d_qk_in, k_in) * scale
     d_k_intra = tl.dot(tl.trans(d_qk_in), q_in)
 
     h_inter = tl.dot(q_in, C0_in) * inter_scale[:, None]
     n_inter = tl.sum(q_scaled * n0[None, :], axis=1) * inter_scale
+    d_h_num = d_h_num_in.to(tl.float32)
     d_h_inter_sc = (d_h_num * inter_scale[:, None]).to(in_dtype)
     d_q_inter = (tl.dot(d_h_inter_sc, tl.trans(C0_in)) + (d_qn * inter_scale)[:, None] * n0[None, :]) * scale
     d_m_inter_h = tl.sum(d_h_num * h_inter, axis=1) + d_qn * n_inter
@@ -362,12 +458,12 @@ def _mlstm_bwd_dqkv_fast_kernel(
     kw = tl.where(mask_t, tl.exp(log_w_end - m_new), 0.0)
 
     k_f = k_in.to(tl.float32)
-    d_v_state = tl.dot((k_f * kw[:, None]).to(in_dtype), dC_in)
     d_k_scaled = tl.dot(v_in, tl.trans(dC_in)) + dn[None, :]
     d_k_state = d_k_scaled * kw[:, None]
     d_log_w_end = tl.where(mask_t, tl.sum(k_f * d_k_state, axis=1), 0.0)
     d_c_dec = (tl.sum(dC_in.to(tl.float32) * C0_in.to(tl.float32)) + tl.sum(dn * n0)) * c_decay
 
+    S_mat = tl.dot(q_in, tl.trans(k_in)) * D_mat
     d_log_w = d_S * S_mat
     d_ig = tl.sum(d_log_w, axis=0) + d_log_w_end
     d_f_cum = tl.sum(d_log_w, axis=1) - tl.sum(d_log_w, axis=0) + d_m_inter_h - d_log_w_end
@@ -376,10 +472,8 @@ def _mlstm_bwd_dqkv_fast_kernel(
     d_fg = d_f_log * tl.sigmoid(neg_fg)
 
     base_dqk = pid_bh * L * DK
-    base_dv = pid_bh * L * DV
     tl.store(dq_ptr + base_dqk + offs_t[:, None] * DK + offs_k[None, :], (d_q_intra + d_q_inter).to(in_dtype), mask=mask_t[:, None])
     tl.store(dk_ptr + base_dqk + offs_t[:, None] * DK + offs_k[None, :], (d_k_intra + d_k_state).to(in_dtype), mask=mask_t[:, None])
-    tl.store(dv_ptr + base_dv + offs_t[:, None] * DV + offs_v[None, :], (d_v_intra + d_v_state).to(in_dtype), mask=mask_t[:, None])
     tl.store(di_ptr + base_tok + offs_t, d_ig.to(in_dtype), mask=mask_t)
     tl.store(df_ptr + base_tok + offs_t, d_fg.to(in_dtype), mask=mask_t)
 
@@ -493,11 +587,14 @@ def _launch_train_bwd(q, k, v, igate, fgate, out, grad_out, c_hist, n_hist, m_hi
         B, H, L, DK=DK, DV=DV, scale=scale,
         CHUNK_SIZE=CHUNK_SIZE, num_warps=4, num_stages=2,
     )
-    _mlstm_bwd_dqkv_fast_kernel[(B * H, nc)](
+    ds_buf = torch.empty((B * H, nc, CHUNK_SIZE, CHUNK_SIZE), device=q.device, dtype=q.dtype)
+    dhnum_buf = torch.empty((B * H, L, DV), device=q.device, dtype=q.dtype)
+    dqn_buf = torch.empty((B * H, L), device=q.device, dtype=torch.float32)
+
+    _mlstm_bwd_dv_ds_kernel[(B * H, nc)](
         q, k, v, igate, fgate, out, grad_out,
-        c_hist, n_hist, m_hist, dc_hist, dn_hist,
-        mt_tok, denom_tok, qn_tok,
-        dq, dk, dv, di, df,
+        dc_hist, m_hist, mt_tok, denom_tok, qn_tok,
+        dv, ds_buf, dhnum_buf, dqn_buf,
         q.stride(0), q.stride(1), q.stride(2), q.stride(3),
         k.stride(0), k.stride(1), k.stride(2), k.stride(3),
         v.stride(0), v.stride(1), v.stride(2), v.stride(3),
@@ -505,7 +602,20 @@ def _launch_train_bwd(q, k, v, igate, fgate, out, grad_out, c_hist, n_hist, m_hi
         fgate.stride(0), fgate.stride(1), fgate.stride(2),
         grad_out.stride(0), grad_out.stride(1), grad_out.stride(2), grad_out.stride(3),
         B, H, L, DK=DK, DV=DV, scale=scale,
-        CHUNK_SIZE=CHUNK_SIZE, num_warps=4, num_stages=1,
+        CHUNK_SIZE=CHUNK_SIZE, num_warps=4, num_stages=2,
+    )
+    _mlstm_bwd_dqk_dif_kernel[(B * H, nc)](
+        q, k, v, igate, fgate,
+        c_hist, n_hist, m_hist, dc_hist, dn_hist,
+        mt_tok, ds_buf, dhnum_buf, dqn_buf,
+        dq, dk, di, df,
+        q.stride(0), q.stride(1), q.stride(2), q.stride(3),
+        k.stride(0), k.stride(1), k.stride(2), k.stride(3),
+        v.stride(0), v.stride(1), v.stride(2), v.stride(3),
+        igate.stride(0), igate.stride(1), igate.stride(2),
+        fgate.stride(0), fgate.stride(1), fgate.stride(2),
+        B, H, L, DK=DK, DV=DV, scale=scale,
+        CHUNK_SIZE=CHUNK_SIZE, num_warps=4, num_stages=2,
     )
     return dq, dk, dv, di, df
 
