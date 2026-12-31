@@ -1,0 +1,6 @@
+[general]
+name = "xlstm_mlstm"
+backends = ["cuda"]
+
+[torch]
+src = ["torch-ext/xlstm_mlstm"]
