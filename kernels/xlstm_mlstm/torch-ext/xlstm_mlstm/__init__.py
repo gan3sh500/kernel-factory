@@ -378,7 +378,7 @@ def _launch_train_bwd(q, k, v, igate, fgate, grad_out, c_hist, n_hist, m_hist, e
         eps=eps,
         CHUNK_SIZE=64,
         num_warps=4,
-        num_stages=2,
+        num_stages=1,
     )
     return dq, dk, dv, di, df
 
