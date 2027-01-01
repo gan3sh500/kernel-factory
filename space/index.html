@@ -138,7 +138,7 @@
 
 <script>
 const KERNELS = [
-  ["fused_mxfp4_moe","MoE / Quant","GPT-OSS-20B / 120B",43.9,22.4,"19.5x less VRAM (13.5GB → 0.7GB) on L4 (no FP4 HW)","https://huggingface.co/thinkpadganesh/fused-mxfp4-moe"],
+  ["fused_mxfp4_moe","MoE / Quant","GPT-OSS-20B / 120B",58.2,34.3,"Proton-tuned (1.5x-1.66x E2E MoE); 19.8x less VRAM (13.5GB → 0.68GB) on L4 (no FP4 HW)","https://huggingface.co/thinkpadganesh/fused-mxfp4-moe"],
   ["xlstm_mlstm","Linear / RNN","NX-AI/xLSTM-7b",51.3,3.35,"1.75x 1.32B infer E2E; 1.11x vs torch.compile train (-990MB VRAM)","https://huggingface.co/thinkpadganesh/xlstm-mlstm"],
   ["zonos3_gdn","Linear / RNN","Zonos3-Mini / Small",6.5,7.1,"Real transformers E2E: 2.8x-3.2x vs compile infer, 1.8x-4.5x vs compile train","https://huggingface.co/thinkpadganesh/zonos3-gdn"],
   ["fused_chunked_gated_delta_net","Linear / RNN","Qwen3-Next / GDN",2166.0,2.6,"1.29x faster than FLA infer, 2.6x faster than FLA train on L4","https://huggingface.co/thinkpadganesh/fused-chunked-gated-delta-net"],
@@ -223,7 +223,7 @@ async function scanModel() {
     }
     if (s.includes("mxfp4") || mt.includes("gpt_oss")) {
       rows.push(["MXFP4 MoE Forward", "4-bit E2M1 + E8M0", badge("ok", "Hub Covered (Fwd)"), klink("kernels-community/triton_kernels") + " (<code>matmul_ogs</code>)", "Inference only"]);
-      rows.push(["MXFP4 MoE Backward", "4-bit E2M1 + E8M0", badge("gap", "Missing in Hub"), klink("thinkpadganesh/fused-mxfp4-moe") + " (proposed on <code>transformers#40170</code>)", "43.9x infer, 22.4x train, 19.5x less VRAM on L4"]);
+      rows.push(["MXFP4 MoE Backward", "4-bit E2M1 + E8M0", badge("gap", "Missing in Hub"), klink("thinkpadganesh/fused-mxfp4-moe") + " (proposed on <code>transformers#40170</code>)", "58.2x infer, 32.0x-34.3x train, 19.8x less VRAM on L4"]);
     }
     if (mt.includes("xlstm")) {
       rows.push(["Chunked mLSTM", `heads=${tc.num_heads}, chunk=${tc.chunk_size ?? 64}`, badge("gap", "Missing in Hub"), klink("thinkpadganesh/xlstm-mlstm") + " (proposed on <code>kernels-community#1461</code>)", "51.3x op, 1.75x 1.32B infer, 3.35x eager / 1.11x compile train"]);
