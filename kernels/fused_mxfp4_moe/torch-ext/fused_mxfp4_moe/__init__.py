@@ -4,32 +4,55 @@ import triton.language as tl
 
 
 @triton.jit
-def _decode_e2m1(nibble):
-    """Branchless register decode of 4-bit E2M1 nibble to float32."""
-    sign = (nibble >> 3) & 1
-    mag = nibble & 7
-    exp_bits = mag >> 1
-    mant = (mag & 1).to(tl.float32)
-    is_sub = exp_bits == 0
-    # exp_bits: 0 -> 0.5*mant; 1 -> (1+0.5*mant)*1; 2 -> (1+0.5*mant)*2; 3 -> (1+0.5*mant)*4
-    pow2 = tl.exp2((exp_bits - 1).to(tl.float32))
-    val = tl.where(is_sub, mant * 0.5, (1.0 + mant * 0.5) * pow2)
-    return tl.where(sign != 0, -val, val)
+def _decode_e2m1(nibble, out_dtype: tl.constexpr = tl.float32):
+    """Bit-exact pure-integer decode of 4-bit E2M1 nibble (zero SFU)."""
+    u = nibble.to(tl.uint32)
+    mag = u & 7
+    if out_dtype == tl.bfloat16:
+        sign = (u & 8) << 12
+        # mag: 0 -> 0.0 (0x0000), 1 -> 0.5 (0x3F00), 2..7 -> 0x3F00 + (mag << 6)
+        mag_bits = tl.where(mag <= 1, tl.where(mag == 0, 0, 0x3F00), 0x3F00 + (mag << 6))
+        return (sign | mag_bits).to(tl.uint16).to(tl.bfloat16, bitcast=True)
+    else:
+        sign = (u & 8) << 28
+        # mag: 0 -> 0.0 (0x00000000), 1 -> 0.5 (0x3F000000), 2..7 -> 0x3F000000 + (mag << 22)
+        mag_bits = tl.where(mag <= 1, tl.where(mag == 0, 0, 0x3F000000), 0x3F000000 + (mag << 22))
+        return (sign | mag_bits).to(tl.uint32).to(tl.float32, bitcast=True)
 
 
 @triton.jit
-def _decode_e8m0(scale_u8):
-    """Decode E8M0 uint8 (bias 127) to float32 in 1 bit-shift + bitcast."""
-    return (scale_u8.to(tl.uint32) << 23).to(tl.float32, bitcast=True)
+def _decode_e8m0(scale_u8, out_dtype: tl.constexpr = tl.float32):
+    """Bit-exact decode of E8M0 uint8 (bias 127) to bf16 or fp32."""
+    s = scale_u8.to(tl.uint32)
+    if out_dtype == tl.bfloat16:
+        return tl.where(s == 0, 0x0040, s << 7).to(tl.uint16).to(tl.bfloat16, bitcast=True)
+    else:
+        return tl.where(s == 0, 0x00400000, s << 23).to(tl.uint32).to(tl.float32, bitcast=True)
+
+
+def _avg_m_bucket(S: int, E: int) -> int:
+    avg_m = max(1, (S + E - 1) // E)
+    if avg_m <= 16:
+        return 16
+    if avg_m <= 32:
+        return 32
+    if avg_m <= 64:
+        return 64
+    return 128
 
 
 @triton.autotune(
     configs=[
+        triton.Config({"BLOCK_M": 16, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=3),
+        triton.Config({"BLOCK_M": 16, "BLOCK_N": 128, "BLOCK_K": 64}, num_warps=4, num_stages=3),
+        triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=3),
+        triton.Config({"BLOCK_M": 32, "BLOCK_N": 128, "BLOCK_K": 64}, num_warps=4, num_stages=3),
         triton.Config({"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=2),
         triton.Config({"BLOCK_M": 64, "BLOCK_N": 128, "BLOCK_K": 64}, num_warps=4, num_stages=2),
-        triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=1),
+        triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 128}, num_warps=4, num_stages=2),
+        triton.Config({"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 128}, num_warps=8, num_stages=2),
     ],
-    key=["N", "K"],
+    key=["N", "K", "avg_m_bucket"],
 )
 @triton.jit
 def _mxfp4_moe_fwd_kernel(
@@ -42,6 +65,7 @@ def _mxfp4_moe_fwd_kernel(
     N,
     K,
     E,
+    avg_m_bucket,
     stride_xm,
     stride_xk,
     stride_we,
@@ -59,75 +83,89 @@ def _mxfp4_moe_fwd_kernel(
     """
     Forward grouped MoE GEMM with on-the-fly MXFP4 (E2M1 + E8M0 block-32) dequantization.
     Y[start_e:end_e, :] = X[start_e:end_e, :] @ dequant(W[e])^T
-    Grid: (num_n_tiles, max_m_tiles_per_expert, E)
+    Compact 2D grid: (cdiv(N, BLOCK_N), S // BLOCK_M + E) — eliminates empty CTAs without CPU sync.
     """
     pid_n = tl.program_id(0)
-    pid_m = tl.program_id(1)
-    e = tl.program_id(2)
+    pid_tile = tl.program_id(1)
 
-    end_m = tl.load(offs_ptr + e)
-    start_m = tl.where(e == 0, 0, tl.load(offs_ptr + e - 1))
-    num_tokens = end_m - start_m
+    zero_i32 = pid_tile * 0
+    tile_acc = zero_i32
+    prev_end = zero_i32
+    found_e = zero_i32 - 1
+    found_start = zero_i32
+    found_end = zero_i32
+    found_m_start = zero_i32
+    for e_idx in range(0, E):
+        end_m = tl.load(offs_ptr + e_idx)
+        num_tokens = end_m - prev_end
+        n_tiles = (num_tokens + BLOCK_M - 1) // BLOCK_M
+        is_hit = (found_e < 0) & (pid_tile < tile_acc + n_tiles)
+        found_e = tl.where(is_hit, e_idx, found_e)
+        found_start = tl.where(is_hit, prev_end, found_start)
+        found_end = tl.where(is_hit, end_m, found_end)
+        found_m_start = tl.where(is_hit, (pid_tile - tile_acc) * BLOCK_M, found_m_start)
+        tile_acc = tile_acc + n_tiles
+        prev_end = end_m
 
-    m_start = pid_m * BLOCK_M
-    if m_start >= num_tokens:
+    if found_e < 0:
         return
 
-    offs_m = start_m + m_start + tl.arange(0, BLOCK_M)
-    mask_m = offs_m < end_m
+    e_i64 = found_e.to(tl.int64)
+    offs_m = found_start + found_m_start + tl.arange(0, BLOCK_M)
+    mask_m = offs_m < found_end
     offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
     mask_n = offs_n < N
 
     acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
     in_dtype = x_ptr.dtype.element_ty
 
-    # BLOCK_K is a multiple of 32 (64 = 2 MXFP4 blocks of 32 = 32 packed bytes)
+    # BLOCK_K is a multiple of 32 (64 or 128)
     HALF_BK: tl.constexpr = BLOCK_K // 2
+    NUM_SG: tl.constexpr = BLOCK_K // 32
+    offs_k = tl.arange(0, BLOCK_K)
     offs_kb = tl.arange(0, HALF_BK)
+    offs_sg = tl.arange(0, NUM_SG)
+
+    w_base = w_blocks_ptr + e_i64 * stride_we
+    s_base = w_scales_ptr + e_i64 * stride_se
 
     for k0 in range(0, K, BLOCK_K):
-        # Load X tile: even and odd K indices separately to match packed nibbles cleanly
-        offs_k_even = k0 + offs_kb * 2
-        offs_k_odd = offs_k_even + 1
-        mask_k_even = offs_k_even < K
-        mask_k_odd = offs_k_odd < K
-
-        x_even = tl.load(
-            x_ptr + offs_m[:, None] * stride_xm + offs_k_even[None, :] * stride_xk,
-            mask=mask_m[:, None] & mask_k_even[None, :],
+        # 1. Contiguous 128-bit vectorized load of X (keep hot in L2 across N tiles)
+        k_idx = k0 + offs_k
+        x = tl.load(
+            x_ptr + offs_m[:, None] * stride_xm + k_idx[None, :] * stride_xk,
+            mask=mask_m[:, None] & (k_idx[None, :] < K),
             other=0.0,
-        )
-        x_odd = tl.load(
-            x_ptr + offs_m[:, None] * stride_xm + offs_k_odd[None, :] * stride_xk,
-            mask=mask_m[:, None] & mask_k_odd[None, :],
-            other=0.0,
+            eviction_policy="evict_last",
         )
 
-        # Load packed W bytes: (BLOCK_N, HALF_BK)
+        # 2. Stream packed W bytes: (BLOCK_N, HALF_BK)
         kb_idx = (k0 // 2) + offs_kb
-        mask_kb = kb_idx < (K // 2)
         packed = tl.load(
-            w_blocks_ptr + e * stride_we + offs_n[:, None] * stride_wn + kb_idx[None, :] * stride_wk,
-            mask=mask_n[:, None] & mask_kb[None, :],
+            w_base + offs_n[:, None] * stride_wn + kb_idx[None, :] * stride_wk,
+            mask=mask_n[:, None] & (kb_idx[None, :] < (K // 2)),
             other=0,
+            eviction_policy="evict_first",
         )
 
-        # Load E8M0 scales: 1 scale per 32 elements = 1 per 16 bytes
-        sg_idx = (k0 // 32) + (offs_kb // 16)
-        mask_sg = sg_idx < (K // 32)
+        # 3. Load 1 E8M0 scale per 32 elements: (BLOCK_N, NUM_SG) — 16x fewer loads than per-byte
+        sg_idx = (k0 // 32) + offs_sg
         scale_u8 = tl.load(
-            w_scales_ptr + e * stride_se + offs_n[:, None] * stride_sn + sg_idx[None, :] * stride_sk,
-            mask=mask_n[:, None] & mask_sg[None, :],
+            s_base + offs_n[:, None] * stride_sn + sg_idx[None, :] * stride_sk,
+            mask=mask_n[:, None] & (sg_idx[None, :] < (K // 32)),
             other=127,
+            eviction_policy="evict_first",
         )
-        scale = _decode_e8m0(scale_u8)
+        scale = _decode_e8m0(scale_u8, in_dtype)
+        scale_half = tl.broadcast_to(scale[:, :, None], (BLOCK_N, NUM_SG, 16)).reshape(BLOCK_N, HALF_BK)
 
-        w_even = (_decode_e2m1(packed & 0x0F) * scale).to(in_dtype)
-        w_odd = (_decode_e2m1(packed >> 4) * scale).to(in_dtype)
+        # 4. Bit-exact integer E2M1 decode (zero SFU) + register interleave
+        w_even = (_decode_e2m1(packed & 0x0F, in_dtype) * scale_half).to(in_dtype)
+        w_odd = (_decode_e2m1(packed >> 4, in_dtype) * scale_half).to(in_dtype)
+        w = tl.interleave(w_even, w_odd)
 
-        # Accumulate X_even @ W_even^T + X_odd @ W_odd^T on Tensor Cores
-        acc = tl.dot(x_even, tl.trans(w_even), acc)
-        acc = tl.dot(x_odd, tl.trans(w_odd), acc)
+        # 5. Single full-K Tensor Core GEMM
+        acc = tl.dot(x, tl.trans(w), acc)
 
     tl.store(
         out_ptr + offs_m[:, None] * stride_om + offs_n[None, :] * stride_on,
@@ -138,10 +176,14 @@ def _mxfp4_moe_fwd_kernel(
 
 @triton.autotune(
     configs=[
+        triton.Config({"BLOCK_M": 16, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=3),
+        triton.Config({"BLOCK_M": 16, "BLOCK_N": 64, "BLOCK_K": 128}, num_warps=4, num_stages=2),
+        triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=3),
+        triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 128}, num_warps=4, num_stages=2),
         triton.Config({"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=2),
-        triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=1),
+        triton.Config({"BLOCK_M": 64, "BLOCK_N": 128, "BLOCK_K": 64}, num_warps=4, num_stages=2),
     ],
-    key=["N", "K"],
+    key=["N", "K", "avg_m_bucket"],
 )
 @triton.jit
 def _mxfp4_moe_bwd_dx_kernel(
@@ -154,6 +196,7 @@ def _mxfp4_moe_bwd_dx_kernel(
     N,
     K,
     E,
+    avg_m_bucket,
     stride_dym,
     stride_dyn,
     stride_we,
@@ -172,34 +215,51 @@ def _mxfp4_moe_bwd_dx_kernel(
     Backward dX grouped MoE GEMM with on-the-fly MXFP4 dequantization:
     dX[start_e:end_e, :] = dY[start_e:end_e, :] @ dequant(W[e])
     Never materializes (E, N, K) bf16 weights in HBM (4x VRAM savings).
-    Grid: (num_k_tiles, max_m_tiles_per_expert, E)
+    Compact 2D grid: (cdiv(K, BLOCK_K), S // BLOCK_M + E).
     """
     pid_k = tl.program_id(0)
-    pid_m = tl.program_id(1)
-    e = tl.program_id(2)
+    pid_tile = tl.program_id(1)
 
-    end_m = tl.load(offs_ptr + e)
-    start_m = tl.where(e == 0, 0, tl.load(offs_ptr + e - 1))
-    num_tokens = end_m - start_m
+    zero_i32 = pid_tile * 0
+    tile_acc = zero_i32
+    prev_end = zero_i32
+    found_e = zero_i32 - 1
+    found_start = zero_i32
+    found_end = zero_i32
+    found_m_start = zero_i32
+    for e_idx in range(0, E):
+        end_m = tl.load(offs_ptr + e_idx)
+        num_tokens = end_m - prev_end
+        n_tiles = (num_tokens + BLOCK_M - 1) // BLOCK_M
+        is_hit = (found_e < 0) & (pid_tile < tile_acc + n_tiles)
+        found_e = tl.where(is_hit, e_idx, found_e)
+        found_start = tl.where(is_hit, prev_end, found_start)
+        found_end = tl.where(is_hit, end_m, found_end)
+        found_m_start = tl.where(is_hit, (pid_tile - tile_acc) * BLOCK_M, found_m_start)
+        tile_acc = tile_acc + n_tiles
+        prev_end = end_m
 
-    m_start = pid_m * BLOCK_M
-    if m_start >= num_tokens:
+    if found_e < 0:
         return
 
-    offs_m = start_m + m_start + tl.arange(0, BLOCK_M)
-    mask_m = offs_m < end_m
+    e_i64 = found_e.to(tl.int64)
+    offs_m = found_start + found_m_start + tl.arange(0, BLOCK_M)
+    mask_m = offs_m < found_end
 
     HALF_BK: tl.constexpr = BLOCK_K // 2
-    offs_kb = tl.arange(0, HALF_BK)
+    NUM_SG: tl.constexpr = BLOCK_K // 32
     k0 = pid_k * BLOCK_K
-    kb_idx = (k0 // 2) + offs_kb
+    offs_k = k0 + tl.arange(0, BLOCK_K)
+    kb_idx = (k0 // 2) + tl.arange(0, HALF_BK)
     mask_kb = kb_idx < (K // 2)
-    sg_idx = (k0 // 32) + (offs_kb // 16)
+    sg_idx = (k0 // 32) + tl.arange(0, NUM_SG)
     mask_sg = sg_idx < (K // 32)
 
-    acc_even = tl.zeros((BLOCK_M, HALF_BK), dtype=tl.float32)
-    acc_odd = tl.zeros((BLOCK_M, HALF_BK), dtype=tl.float32)
+    acc = tl.zeros((BLOCK_M, BLOCK_K), dtype=tl.float32)
     in_dtype = dy_ptr.dtype.element_ty
+
+    w_base = w_blocks_ptr + e_i64 * stride_we
+    s_base = w_scales_ptr + e_i64 * stride_se
 
     for n0 in range(0, N, BLOCK_N):
         offs_n = n0 + tl.arange(0, BLOCK_N)
@@ -209,37 +269,34 @@ def _mxfp4_moe_bwd_dx_kernel(
             dy_ptr + offs_m[:, None] * stride_dym + offs_n[None, :] * stride_dyn,
             mask=mask_m[:, None] & mask_n[None, :],
             other=0.0,
+            eviction_policy="evict_last",
         )
 
         packed = tl.load(
-            w_blocks_ptr + e * stride_we + offs_n[:, None] * stride_wn + kb_idx[None, :] * stride_wk,
+            w_base + offs_n[:, None] * stride_wn + kb_idx[None, :] * stride_wk,
             mask=mask_n[:, None] & mask_kb[None, :],
             other=0,
+            eviction_policy="evict_first",
         )
         scale_u8 = tl.load(
-            w_scales_ptr + e * stride_se + offs_n[:, None] * stride_sn + sg_idx[None, :] * stride_sk,
+            s_base + offs_n[:, None] * stride_sn + sg_idx[None, :] * stride_sk,
             mask=mask_n[:, None] & mask_sg[None, :],
             other=127,
+            eviction_policy="evict_first",
         )
-        scale = _decode_e8m0(scale_u8)
+        scale = _decode_e8m0(scale_u8, in_dtype)
+        scale_half = tl.broadcast_to(scale[:, :, None], (BLOCK_N, NUM_SG, 16)).reshape(BLOCK_N, HALF_BK)
 
-        w_even = (_decode_e2m1(packed & 0x0F) * scale).to(in_dtype)
-        w_odd = (_decode_e2m1(packed >> 4) * scale).to(in_dtype)
+        w_even = (_decode_e2m1(packed & 0x0F, in_dtype) * scale_half).to(in_dtype)
+        w_odd = (_decode_e2m1(packed >> 4, in_dtype) * scale_half).to(in_dtype)
+        w = tl.interleave(w_even, w_odd)
 
-        acc_even = tl.dot(dy_tile, w_even, acc_even)
-        acc_odd = tl.dot(dy_tile, w_odd, acc_odd)
+        acc = tl.dot(dy_tile, w, acc)
 
-    offs_k_even = k0 + offs_kb * 2
-    offs_k_odd = offs_k_even + 1
     tl.store(
-        dx_ptr + offs_m[:, None] * stride_dxm + offs_k_even[None, :] * stride_dxk,
-        acc_even.to(in_dtype),
-        mask=mask_m[:, None] & (offs_k_even[None, :] < K),
-    )
-    tl.store(
-        dx_ptr + offs_m[:, None] * stride_dxm + offs_k_odd[None, :] * stride_dxk,
-        acc_odd.to(in_dtype),
-        mask=mask_m[:, None] & (offs_k_odd[None, :] < K),
+        dx_ptr + offs_m[:, None] * stride_dxm + offs_k[None, :] * stride_dxk,
+        acc.to(in_dtype),
+        mask=mask_m[:, None] & (offs_k[None, :] < K),
     )
 
 
@@ -248,18 +305,17 @@ def _launch_fwd(x: torch.Tensor, w_blocks: torch.Tensor, w_scales: torch.Tensor,
     E, N, K_half = w_blocks.shape
     assert K == K_half * 2, f"K={K} must equal 2 * w_blocks.shape[2]={K_half * 2}"
     out = torch.empty((S, N), device=x.device, dtype=x.dtype)
-    if S == 0:
+    if S == 0 or E == 0:
         return out
     offs_i32 = offs.to(torch.int32).contiguous()
-    # Upper bound on tokens per expert for grid launch (no CPU sync!)
+    avg_m_bucket = _avg_m_bucket(S, E)
     grid = lambda meta: (
         triton.cdiv(N, meta["BLOCK_N"]),
-        triton.cdiv(S, meta["BLOCK_M"]),
-        E,
+        S // meta["BLOCK_M"] + E,
     )
     _mxfp4_moe_fwd_kernel[grid](
         x, w_blocks, w_scales, offs_i32, out,
-        S, N, K, E,
+        S, N, K, E, avg_m_bucket,
         x.stride(0), x.stride(1),
         w_blocks.stride(0), w_blocks.stride(1), w_blocks.stride(2),
         w_scales.stride(0), w_scales.stride(1), w_scales.stride(2),
@@ -275,17 +331,17 @@ def _launch_bwd_dx(
     E, _, K_half = w_blocks.shape
     K = K_half * 2
     dx = torch.empty((S, K), device=dy.device, dtype=dy.dtype)
-    if S == 0:
+    if S == 0 or E == 0:
         return dx
     offs_i32 = offs.to(torch.int32).contiguous()
+    avg_m_bucket = _avg_m_bucket(S, E)
     grid = lambda meta: (
         triton.cdiv(K, meta["BLOCK_K"]),
-        triton.cdiv(S, meta["BLOCK_M"]),
-        E,
+        S // meta["BLOCK_M"] + E,
     )
     _mxfp4_moe_bwd_dx_kernel[grid](
         dy, w_blocks, w_scales, offs_i32, dx,
-        S, N, K, E,
+        S, N, K, E, avg_m_bucket,
         dy.stride(0), dy.stride(1),
         w_blocks.stride(0), w_blocks.stride(1), w_blocks.stride(2),
         w_scales.stride(0), w_scales.stride(1), w_scales.stride(2),
