@@ -2,10 +2,11 @@
 
 **Mandatory before writing code for or opening any upstream PR** (e.g., `huggingface/transformers`, `huggingface/diffusers`, `huggingface/peft`, `huggingface/trl`, `verl-project/verl`).
 
-## 1. Check Open Issues, Open PRs & Linked PRs First
-- Search **both** open issues and open PRs in the target repo for the feature/op name (e.g. `gh search issues` + `gh search prs`).
-- **Always check linked PRs for every candidate issue** (`gh search prs --repo <owner/repo> "<issue_number>"` across both open and closed PRs, plus timeline/cross-references) **before** recommending, claiming, or writing code for it. Zero comments on an issue does **not** mean it has no PR.
-- Read maintainer comments to understand their preferred design (e.g. thin wrapper around a native PyTorch op vs. external kernel vs. in-tree implementation).
+## 1. Check Governance, Open Issues, Open PRs & Linked PRs First (Dogfood `oss-scout`)
+- Run **`oss-scout`** first (`oss-scout governance <owner/repo>`, `oss-scout pulse <owner/repo>`, `oss-scout check-issue <owner/repo> <num>`, `oss-scout scan <owner/repo>`), then **manually cross-check** the output and log any misses or new repo quirks into `oss-scout/skills/oss-scout/LEARNINGS.md`.
+- Search **both** open issues and open PRs in the target repo (and adjacent upstream repos like `Liger-Kernel`, `FLA`, `torchtitan`, `finegrained-kernels`) for the feature/op name.
+- **Always check linked PRs for every candidate issue** (`gh search prs --repo <owner/repo> "<issue_number>"` across both open and closed PRs, plus timeline/cross-references) and read the **bottom of issue bodies & comments** for author self-claims **before** recommending, claiming, or writing code for it. Zero comments on an issue does **not** mean it is unclaimed.
+- Follow the repo's exact AI-disclosure policy (`oss-scout governance` checks whether disclosure is required vs. explicitly forbidden like `fla/AGENTS.md`) and vouch/issue-first rules.
 - Never open a duplicate PR if an existing issue/PR already tracks the feature.
 
 ## 2. Respect Maintainer Architecture Philosophy
