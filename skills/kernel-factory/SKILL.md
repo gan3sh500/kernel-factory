@@ -67,6 +67,10 @@ Iterate until:
 - `all_passed` is `true` across all 3 modes (`inference`, `training` fwd+bwd, `compile`) and dtypes.
 - `bench.py` reports `near_gpu_limit: true` (>=70% of GPU peak bandwidth for memory-bound ops, or >=70% peak compute for compute-bound ops) and clear speedup over eager PyTorch.
 - Check `telemetry_before` / `telemetry_after` (`sm_clock_mhz`, `power_draw_w`) to ensure results aren't skewed by thermal/power throttling.
+- **Conditional Triton Proton Re-Optimize Gate (1–2 rounds max)**:
+  - **Skip** if the first draft already hits **>=70%** of its GPU peak BW/compute roofline.
+  - **Trigger** whenever the kernel beats eager/compile *but* sits **<70% of GPU peak** (a big eager speedup like `40x+` often hides a `2x` hardware gap inside the inner loop).
+  - Run CUPTI (`proton.scope(..., {"flops": ..., "bytes": ...})`) + intra-kernel instrumentation (`pl.enter_scope`/`pl.exit_scope` in a `.py` file with `proton.mode.Default(buffer_type="global", buffer_size=32768)` for zero dropped events; `pip install llnl-hatchet` for `proton-viewer`), fix the top measured cycle bottleneck(s), and **only keep changes that win a same-GPU cold-HBM + full E2E layer/model A/B benchmark** without regressing any dtype or edge case.
 
 ### 5. Build & Push (Release Gate)
 Only push after:
