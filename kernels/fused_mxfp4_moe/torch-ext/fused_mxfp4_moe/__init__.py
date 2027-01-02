@@ -43,14 +43,17 @@ def _avg_m_bucket(S: int, E: int) -> int:
 
 @triton.autotune(
     configs=[
-        triton.Config({"BLOCK_M": 16, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=3),
-        triton.Config({"BLOCK_M": 16, "BLOCK_N": 128, "BLOCK_K": 64}, num_warps=4, num_stages=3),
-        triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=3),
-        triton.Config({"BLOCK_M": 32, "BLOCK_N": 128, "BLOCK_K": 64}, num_warps=4, num_stages=3),
-        triton.Config({"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=2),
-        triton.Config({"BLOCK_M": 64, "BLOCK_N": 128, "BLOCK_K": 64}, num_warps=4, num_stages=2),
+        triton.Config({"BLOCK_M": 16, "BLOCK_N": 64, "BLOCK_K": 128}, num_warps=4, num_stages=2),
+        triton.Config({"BLOCK_M": 16, "BLOCK_N": 64, "BLOCK_K": 128}, num_warps=4, num_stages=3),
+        triton.Config({"BLOCK_M": 16, "BLOCK_N": 128, "BLOCK_K": 128}, num_warps=4, num_stages=2),
+        triton.Config({"BLOCK_M": 16, "BLOCK_N": 128, "BLOCK_K": 128}, num_warps=4, num_stages=3),
         triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 128}, num_warps=4, num_stages=2),
-        triton.Config({"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 128}, num_warps=8, num_stages=2),
+        triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 128}, num_warps=4, num_stages=3),
+        triton.Config({"BLOCK_M": 32, "BLOCK_N": 128, "BLOCK_K": 128}, num_warps=4, num_stages=2),
+        triton.Config({"BLOCK_M": 32, "BLOCK_N": 128, "BLOCK_K": 128}, num_warps=4, num_stages=3),
+        triton.Config({"BLOCK_M": 32, "BLOCK_N": 128, "BLOCK_K": 128}, num_warps=8, num_stages=2),
+        triton.Config({"BLOCK_M": 64, "BLOCK_N": 128, "BLOCK_K": 128}, num_warps=8, num_stages=2),
+        triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=1),
     ],
     key=["N", "K", "avg_m_bucket"],
 )
@@ -67,15 +70,11 @@ def _mxfp4_moe_fwd_kernel(
     E,
     avg_m_bucket,
     stride_xm,
-    stride_xk,
     stride_we,
     stride_wn,
-    stride_wk,
     stride_se,
     stride_sn,
-    stride_sk,
     stride_om,
-    stride_on,
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
@@ -84,6 +83,7 @@ def _mxfp4_moe_fwd_kernel(
     Forward grouped MoE GEMM with on-the-fly MXFP4 (E2M1 + E8M0 block-32) dequantization.
     Y[start_e:end_e, :] = X[start_e:end_e, :] @ dequant(W[e])^T
     Compact 2D grid: (cdiv(N, BLOCK_N), S // BLOCK_M + E) — eliminates empty CTAs without CPU sync.
+    All inner strides are compile-time 1 (inputs made contiguous in launcher) for 128-bit vector loads.
     """
     pid_n = tl.program_id(0)
     pid_tile = tl.program_id(1)
@@ -126,14 +126,15 @@ def _mxfp4_moe_fwd_kernel(
     offs_kb = tl.arange(0, HALF_BK)
     offs_sg = tl.arange(0, NUM_SG)
 
-    w_base = w_blocks_ptr + e_i64 * stride_we
-    s_base = w_scales_ptr + e_i64 * stride_se
+    x_row_ptrs = x_ptr + offs_m[:, None] * stride_xm
+    w_row_ptrs = w_blocks_ptr + e_i64 * stride_we + offs_n[:, None] * stride_wn
+    s_row_ptrs = w_scales_ptr + e_i64 * stride_se + offs_n[:, None] * stride_sn
 
     for k0 in range(0, K, BLOCK_K):
         # 1. Contiguous 128-bit vectorized load of X (keep hot in L2 across N tiles)
         k_idx = k0 + offs_k
         x = tl.load(
-            x_ptr + offs_m[:, None] * stride_xm + k_idx[None, :] * stride_xk,
+            x_row_ptrs + k_idx[None, :],
             mask=mask_m[:, None] & (k_idx[None, :] < K),
             other=0.0,
             eviction_policy="evict_last",
@@ -142,7 +143,7 @@ def _mxfp4_moe_fwd_kernel(
         # 2. Stream packed W bytes: (BLOCK_N, HALF_BK)
         kb_idx = (k0 // 2) + offs_kb
         packed = tl.load(
-            w_base + offs_n[:, None] * stride_wn + kb_idx[None, :] * stride_wk,
+            w_row_ptrs + kb_idx[None, :],
             mask=mask_n[:, None] & (kb_idx[None, :] < (K // 2)),
             other=0,
             eviction_policy="evict_first",
@@ -151,7 +152,7 @@ def _mxfp4_moe_fwd_kernel(
         # 3. Load 1 E8M0 scale per 32 elements: (BLOCK_N, NUM_SG) — 16x fewer loads than per-byte
         sg_idx = (k0 // 32) + offs_sg
         scale_u8 = tl.load(
-            s_base + offs_n[:, None] * stride_sn + sg_idx[None, :] * stride_sk,
+            s_row_ptrs + sg_idx[None, :],
             mask=mask_n[:, None] & (sg_idx[None, :] < (K // 32)),
             other=127,
             eviction_policy="evict_first",
@@ -160,15 +161,16 @@ def _mxfp4_moe_fwd_kernel(
         scale_half = tl.broadcast_to(scale[:, :, None], (BLOCK_N, NUM_SG, 16)).reshape(BLOCK_N, HALF_BK)
 
         # 4. Bit-exact integer E2M1 decode (zero SFU) + register interleave
-        w_even = (_decode_e2m1(packed & 0x0F, in_dtype) * scale_half).to(in_dtype)
-        w_odd = (_decode_e2m1(packed >> 4, in_dtype) * scale_half).to(in_dtype)
+        p = packed.to(tl.uint32)
+        w_even = (_decode_e2m1(p & 0x0F, in_dtype) * scale_half).to(in_dtype)
+        w_odd = (_decode_e2m1(p >> 4, in_dtype) * scale_half).to(in_dtype)
         w = tl.interleave(w_even, w_odd)
 
         # 5. Single full-K Tensor Core GEMM
         acc = tl.dot(x, tl.trans(w), acc)
 
     tl.store(
-        out_ptr + offs_m[:, None] * stride_om + offs_n[None, :] * stride_on,
+        out_ptr + offs_m[:, None] * stride_om + offs_n[None, :],
         acc.to(in_dtype),
         mask=mask_m[:, None] & mask_n[None, :],
     )
@@ -176,12 +178,16 @@ def _mxfp4_moe_fwd_kernel(
 
 @triton.autotune(
     configs=[
-        triton.Config({"BLOCK_M": 16, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=3),
         triton.Config({"BLOCK_M": 16, "BLOCK_N": 64, "BLOCK_K": 128}, num_warps=4, num_stages=2),
-        triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=3),
+        triton.Config({"BLOCK_M": 16, "BLOCK_N": 64, "BLOCK_K": 128}, num_warps=4, num_stages=3),
+        triton.Config({"BLOCK_M": 16, "BLOCK_N": 64, "BLOCK_K": 256}, num_warps=4, num_stages=2),
         triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 128}, num_warps=4, num_stages=2),
-        triton.Config({"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=2),
-        triton.Config({"BLOCK_M": 64, "BLOCK_N": 128, "BLOCK_K": 64}, num_warps=4, num_stages=2),
+        triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 128}, num_warps=4, num_stages=3),
+        triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 256}, num_warps=4, num_stages=2),
+        triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 256}, num_warps=8, num_stages=2),
+        triton.Config({"BLOCK_M": 32, "BLOCK_N": 128, "BLOCK_K": 128}, num_warps=4, num_stages=2),
+        triton.Config({"BLOCK_M": 32, "BLOCK_N": 128, "BLOCK_K": 128}, num_warps=8, num_stages=2),
+        triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=1),
     ],
     key=["N", "K", "avg_m_bucket"],
 )
@@ -198,15 +204,11 @@ def _mxfp4_moe_bwd_dx_kernel(
     E,
     avg_m_bucket,
     stride_dym,
-    stride_dyn,
     stride_we,
     stride_wn,
-    stride_wk,
     stride_se,
     stride_sn,
-    stride_sk,
     stride_dxm,
-    stride_dxk,
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
@@ -258,28 +260,29 @@ def _mxfp4_moe_bwd_dx_kernel(
     acc = tl.zeros((BLOCK_M, BLOCK_K), dtype=tl.float32)
     in_dtype = dy_ptr.dtype.element_ty
 
-    w_base = w_blocks_ptr + e_i64 * stride_we
-    s_base = w_scales_ptr + e_i64 * stride_se
+    dy_row_ptrs = dy_ptr + offs_m[:, None] * stride_dym
+    w_base = w_blocks_ptr + e_i64 * stride_we + kb_idx[None, :]
+    s_base = w_scales_ptr + e_i64 * stride_se + sg_idx[None, :]
 
     for n0 in range(0, N, BLOCK_N):
         offs_n = n0 + tl.arange(0, BLOCK_N)
         mask_n = offs_n < N
 
         dy_tile = tl.load(
-            dy_ptr + offs_m[:, None] * stride_dym + offs_n[None, :] * stride_dyn,
+            dy_row_ptrs + offs_n[None, :],
             mask=mask_m[:, None] & mask_n[None, :],
             other=0.0,
             eviction_policy="evict_last",
         )
 
         packed = tl.load(
-            w_base + offs_n[:, None] * stride_wn + kb_idx[None, :] * stride_wk,
+            w_base + offs_n[:, None] * stride_wn,
             mask=mask_n[:, None] & mask_kb[None, :],
             other=0,
             eviction_policy="evict_first",
         )
         scale_u8 = tl.load(
-            s_base + offs_n[:, None] * stride_sn + sg_idx[None, :] * stride_sk,
+            s_base + offs_n[:, None] * stride_sn,
             mask=mask_n[:, None] & mask_sg[None, :],
             other=127,
             eviction_policy="evict_first",
@@ -287,20 +290,24 @@ def _mxfp4_moe_bwd_dx_kernel(
         scale = _decode_e8m0(scale_u8, in_dtype)
         scale_half = tl.broadcast_to(scale[:, :, None], (BLOCK_N, NUM_SG, 16)).reshape(BLOCK_N, HALF_BK)
 
-        w_even = (_decode_e2m1(packed & 0x0F, in_dtype) * scale_half).to(in_dtype)
-        w_odd = (_decode_e2m1(packed >> 4, in_dtype) * scale_half).to(in_dtype)
+        p = packed.to(tl.uint32)
+        w_even = (_decode_e2m1(p & 0x0F, in_dtype) * scale_half).to(in_dtype)
+        w_odd = (_decode_e2m1(p >> 4, in_dtype) * scale_half).to(in_dtype)
         w = tl.interleave(w_even, w_odd)
 
         acc = tl.dot(dy_tile, w, acc)
 
     tl.store(
-        dx_ptr + offs_m[:, None] * stride_dxm + offs_k[None, :] * stride_dxk,
+        dx_ptr + offs_m[:, None] * stride_dxm + offs_k[None, :],
         acc.to(in_dtype),
         mask=mask_m[:, None] & (offs_k[None, :] < K),
     )
 
 
 def _launch_fwd(x: torch.Tensor, w_blocks: torch.Tensor, w_scales: torch.Tensor, offs: torch.Tensor) -> torch.Tensor:
+    x = x.contiguous()
+    w_blocks = w_blocks.contiguous()
+    w_scales = w_scales.contiguous()
     S, K = x.shape
     E, N, K_half = w_blocks.shape
     assert K == K_half * 2, f"K={K} must equal 2 * w_blocks.shape[2]={K_half * 2}"
@@ -316,10 +323,10 @@ def _launch_fwd(x: torch.Tensor, w_blocks: torch.Tensor, w_scales: torch.Tensor,
     _mxfp4_moe_fwd_kernel[grid](
         x, w_blocks, w_scales, offs_i32, out,
         S, N, K, E, avg_m_bucket,
-        x.stride(0), x.stride(1),
-        w_blocks.stride(0), w_blocks.stride(1), w_blocks.stride(2),
-        w_scales.stride(0), w_scales.stride(1), w_scales.stride(2),
-        out.stride(0), out.stride(1),
+        x.stride(0),
+        w_blocks.stride(0), w_blocks.stride(1),
+        w_scales.stride(0), w_scales.stride(1),
+        out.stride(0),
     )
     return out
 
@@ -327,6 +334,9 @@ def _launch_fwd(x: torch.Tensor, w_blocks: torch.Tensor, w_scales: torch.Tensor,
 def _launch_bwd_dx(
     dy: torch.Tensor, w_blocks: torch.Tensor, w_scales: torch.Tensor, offs: torch.Tensor
 ) -> torch.Tensor:
+    dy = dy.contiguous()
+    w_blocks = w_blocks.contiguous()
+    w_scales = w_scales.contiguous()
     S, N = dy.shape
     E, _, K_half = w_blocks.shape
     K = K_half * 2
@@ -342,10 +352,10 @@ def _launch_bwd_dx(
     _mxfp4_moe_bwd_dx_kernel[grid](
         dy, w_blocks, w_scales, offs_i32, dx,
         S, N, K, E, avg_m_bucket,
-        dy.stride(0), dy.stride(1),
-        w_blocks.stride(0), w_blocks.stride(1), w_blocks.stride(2),
-        w_scales.stride(0), w_scales.stride(1), w_scales.stride(2),
-        dx.stride(0), dx.stride(1),
+        dy.stride(0),
+        w_blocks.stride(0), w_blocks.stride(1),
+        w_scales.stride(0), w_scales.stride(1),
+        dx.stride(0),
     )
     return dx
 
@@ -357,7 +367,7 @@ def fused_mxfp4_moe_inference(
     offs: torch.Tensor,
 ) -> torch.Tensor:
     """Mode.INFERENCE: Forward-only grouped MXFP4 MoE GEMM (no bf16 weight materialization)."""
-    return _launch_fwd(x.contiguous(), w_blocks.contiguous(), w_scales.contiguous(), offs)
+    return _launch_fwd(x, w_blocks, w_scales, offs)
 
 
 class _FusedMXFP4MoEFunction(torch.autograd.Function):
@@ -372,7 +382,7 @@ class _FusedMXFP4MoEFunction(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_output):
         wb_c, ws_c, offs = ctx.saved_tensors
-        dx = _launch_bwd_dx(grad_output.contiguous(), wb_c, ws_c, offs)
+        dx = _launch_bwd_dx(grad_output, wb_c, ws_c, offs)
         return dx, None, None, None
 
 
@@ -393,7 +403,7 @@ def _fused_mxfp4_moe_op(
     w_scales: torch.Tensor,
     offs: torch.Tensor,
 ) -> torch.Tensor:
-    return _launch_fwd(x.contiguous(), w_blocks.contiguous(), w_scales.contiguous(), offs)
+    return _launch_fwd(x, w_blocks, w_scales, offs)
 
 
 @_fused_mxfp4_moe_op.register_fake
@@ -413,7 +423,7 @@ def _fused_mxfp4_moe_bwd_dx_op(
     w_scales: torch.Tensor,
     offs: torch.Tensor,
 ) -> torch.Tensor:
-    return _launch_bwd_dx(dy.contiguous(), w_blocks.contiguous(), w_scales.contiguous(), offs)
+    return _launch_bwd_dx(dy, w_blocks, w_scales, offs)
 
 
 @_fused_mxfp4_moe_bwd_dx_op.register_fake
