@@ -81,7 +81,11 @@ def _check_case(
     dy_orig = dy.detach().clone()
 
     ref_y = reference_mxfp4_moe(x_ref, wb, ws, offs)
-    ref_y.backward(dy)
+    if ref_y.requires_grad:
+        ref_y.backward(dy)
+        ref_dx = x_ref.grad
+    else:
+        ref_dx = torch.zeros_like(x_ref)
     tr_y = fused_mxfp4_moe_training(x_tr, wb, ws, offs)
     tr_y.backward(dy)
 
@@ -97,7 +101,7 @@ def _check_case(
 
     train_ok = bool(
         torch.allclose(tr_y, ref_y, atol=atol, rtol=rtol)
-        and torch.allclose(x_tr.grad, x_ref.grad, atol=atol, rtol=rtol)
+        and torch.allclose(x_tr.grad, ref_dx, atol=atol, rtol=rtol)
     )
 
     # 3. Compile (fullgraph=True)
@@ -109,11 +113,11 @@ def _check_case(
         comp_y.backward(dy)
         comp_ok = bool(
             torch.allclose(comp_y, ref_y, atol=atol, rtol=rtol)
-            and torch.allclose(x_c.grad, x_ref.grad, atol=atol, rtol=rtol)
+            and torch.allclose(x_c.grad, ref_dx, atol=atol, rtol=rtol)
         )
 
     max_fwd = float((inf_out.float() - ref_out.float()).abs().max().item()) if inf_out.numel() > 0 else 0.0
-    max_dx = float((x_tr.grad.float() - x_ref.grad.float()).abs().max().item()) if x_tr.grad.numel() > 0 else 0.0
+    max_dx = float((x_tr.grad.float() - ref_dx.float()).abs().max().item()) if x_tr.grad.numel() > 0 else 0.0
     return {
         "name": name,
         "inference_passed": inf_ok,

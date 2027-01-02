@@ -73,7 +73,12 @@ def _run_case(
     x_r, w_r = x.detach().clone().requires_grad_(True), w.detach().clone().requires_grad_(True)
     dy = torch.randn_like(ref_y) * 0.1
     dy_orig = dy.detach().clone()
-    reference_forward(x_r, w_r, offsets).backward(dy)
+    ref_tr = reference_forward(x_r, w_r, offsets)
+    if ref_tr.requires_grad:
+        ref_tr.backward(dy)
+        ref_dx, ref_dw = x_r.grad, w_r.grad
+    else:
+        ref_dx, ref_dw = torch.zeros_like(x_r), torch.zeros_like(w_r)
 
     x_t, w_t = x.detach().clone().requires_grad_(True), w.detach().clone().requires_grad_(True)
     fused_moe_grouped_gemm_training(x_t, w_t, offsets, max_m).backward(dy)
@@ -82,8 +87,8 @@ def _run_case(
     assert torch.equal(x, x_orig) and torch.equal(w, w_orig) and torch.equal(offsets, off_orig), f"[{name}] input mutated"
     assert torch.equal(dy, dy_orig), f"[{name}] grad_output mutated in-place"
 
-    tr_pass = bool(torch.allclose(x_t.grad, x_r.grad, atol=bwd_atol, rtol=bwd_rtol)) and bool(
-        torch.allclose(w_t.grad, w_r.grad, atol=bwd_atol, rtol=bwd_rtol)
+    tr_pass = bool(torch.allclose(x_t.grad, ref_dx, atol=bwd_atol, rtol=bwd_rtol)) and bool(
+        torch.allclose(w_t.grad, ref_dw, atol=bwd_atol, rtol=bwd_rtol)
     )
 
     bf16_ok = (dtype != torch.bfloat16) or (device == "cuda" and torch.cuda.get_device_capability()[0] >= 8)
