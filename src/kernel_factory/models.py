@@ -68,3 +68,60 @@ class RunnerResult(BaseModel):
     payload: dict[str, Any] | None = None
     job_id: str | None = None
     job_url: str | None = None
+
+
+class LintFinding(BaseModel):
+    """A single GPU performance or correctness lint finding."""
+
+    rule_id: str
+    severity: Literal["high", "medium", "info"]
+    file: str
+    line: int
+    kernel: str
+    message: str
+    suggestion: str
+
+
+class ConfigEstimate(BaseModel):
+    """Estimated SMEM and SM occupancy for one @triton.autotune config."""
+
+    kernel: str
+    config: dict[str, int]
+    num_warps: int
+    num_stages: int
+    est_smem_kb: float
+    fits_smem: bool
+    est_ctas_per_sm: int
+    est_occupancy_pct: float
+
+
+class PtxAuditResult(BaseModel):
+    """Static instruction-mix and register-spill analysis of a PTX file."""
+
+    ptx_file: str
+    gpu: str
+    vec128_loads: int = 0
+    narrow_loads: int = 0
+    cp_async_ops: int = 0
+    mma_ops: int = 0
+    sfu_ops: int = 0
+    local_mem_ops: int = 0
+    ptxas_registers: int | None = None
+    ptxas_smem_bytes: int | None = None
+    ptxas_spill_bytes: int | None = None
+
+
+class LintReport(BaseModel):
+    """Complete CPU-side GPU performance lint report."""
+
+    gpu: str
+    gpu_summary: dict[str, Any]
+    files_scanned: list[str] = Field(default_factory=list)
+    kernels_analyzed: int = 0
+    findings: list[LintFinding] = Field(default_factory=list)
+    config_estimates: list[ConfigEstimate] = Field(default_factory=list)
+    ptx_audit: PtxAuditResult | None = None
+    high_count: int = 0
+    medium_count: int = 0
+    info_count: int = 0
+    passed: bool = True

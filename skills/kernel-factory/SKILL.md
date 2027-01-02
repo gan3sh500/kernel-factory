@@ -53,8 +53,14 @@ Always prepare **3 versions** of every kernel so it works across all Hugging Fac
 
 Copy the exact PyTorch `forward` logic from the target model into `reference.py` and add realistic shapes from `config.json` (plus decode/edge cases across `fp16`/`bf16`/`fp32`).
 
-### 4. Verify & Benchmark Loop (with Roofline Check)
-Choose the runner based on available hardware:
+### 4. Static CPU Lint, Verify & Benchmark Loop (with Roofline Check)
+First run the instant CPU-side GPU performance linter (zero GPU required, <50 ms) to catch stride-N loads, SFU ops in matmul loops, redundant scale loads, SMEM overflow, empty 3D MoE grids, missing `reset_to_zero`, and `int32` stride overflows *before* spending GPU time:
+
+```bash
+kf lint ./<op_name> --gpu l4 --strict
+```
+
+Then choose the execution runner based on available hardware:
 - **Local GPU (or inside Colab T4/L4/G4/A100):** `--runner local`
 - **No local GPU:** `--runner hf-jobs --flavor l4x1` (requires `HF_TOKEN`)
 

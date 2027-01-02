@@ -90,6 +90,9 @@ kf scan --model Qwen/Qwen2.5-7B-Instruct
 # Scaffold a new kernel project
 kf init rms_norm --backend triton --model Qwen/Qwen2.5-7B-Instruct --repo-id your-org/rms-norm
 
+# Static CPU-side GPU perf lint, SMEM/occupancy estimate & PTX audit (<50ms, no GPU needed)
+kf lint ./rms_norm --gpu l4 --strict
+
 # Verify & benchmark locally (or on HF Jobs GPU)
 kf verify ./rms_norm --runner local
 kf verify ./rms_norm --runner hf-jobs --flavor l4x1
