@@ -535,7 +535,7 @@ def _lint_triton_kernel(
                     if any(_attr_chain(a) == "tl.int64" for a in sub.args):
                         i64_vars.add(node.targets[0].id)
 
-    expert_strides = {p for p in stride_params if re.search(r"stride_(w|s)?e$|stride_expert", p)}
+    expert_strides = {p for p in stride_params if re.search(r"stride_(?:d?w|s)?e$|stride_expert", p)}
     if expert_strides:
         seen_kf008: set[str] = set()
         for node in ast.walk(fn):

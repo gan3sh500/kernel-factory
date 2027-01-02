@@ -70,7 +70,16 @@ kf bench ./<op_name> --runner local --json
 ```
 
 Iterate until:
-- `all_passed` is `true` across all 3 modes (`inference`, `training` fwd+bwd, `compile`) and dtypes.
+- `all_passed` is `true` across all 3 modes (`inference`, `training` fwd+bwd, `compile`), dtypes (`fp32`/`fp16`/`bf16`), and the **9-category production stress matrix**:
+  1. Degenerate & prime/unaligned shapes (`M=0`, `M=1`, `E=1`, `17/33/65/67/131`),
+  2. Adversarial MoE/varlen distributions (all-empty, single-hot, last-expert-only, sparse interleaved, Zipf),
+  3. Large-scale batch/expert stress (`S>=8192`, `E>=128`, exercising `int64` pointer strides),
+  4. Non-contiguous `NaN`-poisoned backing buffers with non-zero `storage_offset` (catches off-by-one mask leaks),
+  5. Input & `grad_output` immutability (`torch.equal` + no `data_ptr()` aliasing),
+  6. Extreme values (zeros, `-0.0`, tiny `1e-4`, large `5e1`, all quant codes/scales),
+  7. Bitwise determinism across repeated fwd+bwd runs,
+  8. Multi-shape `torch.compile(fullgraph=True)` re-entry,
+  9. CUDA Graph capture & replay safety (zero hidden CPU syncs).
 - `bench.py` reports `near_gpu_limit: true` (>=70% of GPU peak bandwidth for memory-bound ops, or >=70% peak compute for compute-bound ops) and clear speedup over eager PyTorch.
 - Check `telemetry_before` / `telemetry_after` (`sm_clock_mhz`, `power_draw_w`) to ensure results aren't skewed by thermal/power throttling.
 - **Conditional Triton Proton Re-Optimize Gate (1–2 rounds max)**:

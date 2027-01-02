@@ -54,7 +54,7 @@ try:
         mask_n = offs_n < N
 
         acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
-        w_e = w_ptr + e_idx * stride_we
+        w_e = w_ptr + e_idx.to(tl.int64) * stride_we
 
         for k_start in range(0, K, BLOCK_K):
             offs_k = k_start + tl.arange(0, BLOCK_K)
@@ -120,7 +120,7 @@ try:
         mask_k = offs_k < K
 
         acc = tl.zeros((BLOCK_M, BLOCK_K), dtype=tl.float32)
-        w_e = w_ptr + e_idx * stride_we
+        w_e = w_ptr + e_idx.to(tl.int64) * stride_we
 
         for n_start in range(0, N, BLOCK_N):
             offs_n = n_start + tl.arange(0, BLOCK_N)
@@ -200,7 +200,7 @@ try:
             acc += tl.dot(dy_t, x)
             m_cur += BLOCK_M
 
-        dw_e = dw_ptr + e_idx * stride_dwe
+        dw_e = dw_ptr + e_idx.to(tl.int64) * stride_dwe
         tl.store(
             dw_e + offs_n[:, None] * stride_dwn + offs_k[None, :],
             acc,
@@ -238,6 +238,8 @@ def fused_moe_grouped_gemm_inference(
     M, K = x_c.shape
     E, N, _ = w_c.shape
     out = torch.empty((M, N), device=x_c.device, dtype=x_c.dtype)
+    if M == 0 or E == 0:
+        return out
     max_m = max_tokens_per_expert if max_tokens_per_expert > 0 else M
     _moe_grouped_gemm_fwd_kernel[
         lambda meta: (E, triton.cdiv(max_m, meta["BLOCK_M"]), triton.cdiv(N, meta["BLOCK_N"]))
@@ -272,6 +274,9 @@ class _FusedMoEGroupedGEMMFn(torch.autograd.Function):
         E, N, _ = w_c.shape
         dx = torch.empty_like(x_c)
         dw = torch.empty_like(w_c)
+        if M == 0 or E == 0:
+            dw.zero_()
+            return dx, dw, None, None
         max_m = ctx.max_tokens_per_expert if ctx.max_tokens_per_expert > 0 else M
 
         _moe_grouped_gemm_bwd_dx_kernel[

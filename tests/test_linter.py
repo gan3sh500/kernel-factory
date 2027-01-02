@@ -8,6 +8,7 @@ from typer.testing import CliRunner
 
 from kernel_factory.cli import app
 from kernel_factory.linter import audit_ptx, lint_path, lint_source
+from kernel_factory.stress import make_skewed_moe_counts
 
 BAD_ROUND0_KERNEL = '''
 import torch
@@ -136,3 +137,22 @@ def test_cli_lint_json_and_strict(tmp_path: Path) -> None:
     res = runner.invoke(app, ["lint", str(bad_file), "--gpu", "l4", "--strict", "--json"])
     assert res.exit_code == 1
     assert '"rule_id": "KF001"' in res.stdout
+
+
+def test_all_repo_kernels_pass_strict_lint_on_l4() -> None:
+    kernels_dir = Path("kernels")
+    if not kernels_dir.is_dir():
+        return
+    report = lint_path(kernels_dir, gpu="l4")
+    assert report.kernels_analyzed >= 50
+    assert report.high_count == 0
+    assert report.passed is True
+
+
+def test_skewed_moe_count_patterns() -> None:
+    for pattern in ("uniform", "single_hot", "last_expert_only", "sparse_interleaved", "zipf"):
+        counts = make_skewed_moe_counts(16, 257, pattern)
+        assert len(counts) == 16
+        assert sum(counts) == 257
+        assert all(c >= 0 for c in counts)
+    assert make_skewed_moe_counts(8, 100, "all_empty") == [0] * 8

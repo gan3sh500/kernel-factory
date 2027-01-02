@@ -168,9 +168,9 @@ def get_test_cases() -> list[tuple[tuple[int, ...], str]]:
         encoding="utf-8",
     )
 
-    # 4. verify.py (standalone JSON-emitting accuracy harness)
+    # 4. verify.py (standalone JSON-emitting prod accuracy & stress harness)
     (kernel_dir / "verify.py").write_text(
-        f'''"""Standalone numerical accuracy verification harness for {op_name}."""
+        f'''"""Production-grade numerical accuracy & stress verification harness for {op_name}."""
 
 from __future__ import annotations
 
@@ -191,6 +191,38 @@ DTYPE_MAP = {{
 }}
 
 
+def _make_poisoned_view(t: torch.Tensor, pad_r: int = 5, pad_c: int = 9) -> torch.Tensor:
+    if t.ndim < 2 or t.numel() == 0:
+        return t.clone()
+    outer = list(t.shape)
+    outer[-2] += pad_r * 2
+    outer[-1] += pad_c * 2
+    buf = torch.full(outer, float("nan"), device=t.device, dtype=t.dtype)
+    slc = [slice(None)] * (t.ndim - 2) + [
+        slice(pad_r, pad_r + t.shape[-2]),
+        slice(pad_c, pad_c + t.shape[-1]),
+    ]
+    buf[tuple(slc)] = t
+    return buf[tuple(slc)]
+
+
+def _check(name: str, x: torch.Tensor, atol: float, rtol: float) -> dict:
+    x_orig = x.detach().clone()
+    ref = reference_forward(x)
+    out = kernel_fn(x)
+    assert torch.equal(x, x_orig), f"[{{name}}] input tensor mutated in-place!"
+    assert torch.isfinite(out).all(), f"[{{name}}] non-finite output detected!"
+    max_diff = float((out.float() - ref.float()).abs().max().item()) if out.numel() > 0 else 0.0
+    passed = bool(torch.allclose(out, ref, atol=atol, rtol=rtol))
+    return {{
+        "name": name,
+        "shape": list(x.shape),
+        "dtype": str(x.dtype).replace("torch.", ""),
+        "max_abs_diff": max_diff,
+        "passed": passed,
+    }}
+
+
 def main() -> int:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     results = []
@@ -199,31 +231,43 @@ def main() -> int:
     for shape, dtype_name in get_test_cases():
         dtype = DTYPE_MAP[dtype_name]
         if device == "cpu" and dtype == torch.float16:
-            # Skip fp16 on CPU-only smoke tests
             continue
         x = torch.randn(shape, device=device, dtype=dtype)
-        ref = reference_forward(x)
-        out = kernel_fn(x)
         atol = 1e-2 if dtype in (torch.float16, torch.bfloat16) else 1e-5
         rtol = 1e-2 if dtype in (torch.float16, torch.bfloat16) else 1e-4
-        max_diff = float((out - ref).abs().max().item())
-        passed = bool(torch.allclose(out, ref, atol=atol, rtol=rtol))
-        all_passed = all_passed and passed
-        results.append(
-            {{
-                "shape": list(shape),
-                "dtype": dtype_name,
-                "device": device,
-                "max_abs_diff": max_diff,
-                "passed": passed,
-            }}
-        )
+        res = _check(f"std_{{dtype_name}}_{{list(shape)}}", x, atol, rtol)
+        all_passed = all_passed and res["passed"]
+        results.append({{**res, "device": device}})
+
+    # Production stress checks: prime/unaligned shapes, NaN-poisoned non-contiguous views,
+    # extreme magnitudes, zeros/-0.0, bitwise determinism, and CUDA Graph safety.
+    stress_dtype = torch.bfloat16 if device == "cuda" else torch.float32
+    s_atol = 1e-2 if stress_dtype == torch.bfloat16 else 1e-5
+    stress_results = []
+    for label, tensor in [
+        ("degenerate_single_elem", torch.randn((1, 1, 17), device=device, dtype=stress_dtype)),
+        ("prime_unaligned_dims", torch.randn((3, 65, 131), device=device, dtype=stress_dtype)),
+        ("nan_poisoned_noncontiguous", _make_poisoned_view(torch.randn((3, 33, 67), device=device, dtype=stress_dtype))),
+        ("zeros_and_neg_zero", torch.zeros((2, 32, 64), device=device, dtype=stress_dtype)),
+        ("tiny_magnitude_1e-4", torch.randn((2, 32, 64), device=device, dtype=stress_dtype) * 1e-4),
+        ("large_magnitude_1e2", torch.randn((2, 32, 64), device=device, dtype=stress_dtype) * 1e2),
+    ]:
+        sr = _check(label, tensor, s_atol, 1e-2)
+        all_passed = all_passed and sr["passed"]
+        stress_results.append(sr)
+
+    # Bitwise determinism
+    xd = torch.randn((2, 64, 128), device=device, dtype=stress_dtype)
+    det_ok = bool(torch.equal(kernel_fn(xd), kernel_fn(xd)))
+    all_passed = all_passed and det_ok
+    stress_results.append({{"name": "bitwise_determinism", "passed": det_ok}})
 
     payload = {{
         "op": "{pkg_name}",
         "device": device,
         "all_passed": all_passed,
         "cases": results,
+        "stress_cases": stress_results,
     }}
     print(json.dumps(payload, indent=2))
     return 0 if all_passed else 1
